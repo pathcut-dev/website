@@ -1,0 +1,693 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Licenses - Sign Design and Cut</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Licenses">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#1f5fbf">
+<!--
+  Sign Design and Cut - licenses from the phone (docs/designs/LICENSES-ON-THE-PHONE-DESIGN.md in the code, plan part 21).
+  A private page for the owner: make a license, find a customer, resend the code, free a PC, change how long a license
+  runs, turn a license off. Everything goes through the edge function sdc-admin, which has the secret key; this page
+  holds only the function's address and the PUBLISHABLE key, which is meant to be public. Never put a secret key here.
+  Signing in: the owner's e-mail address and the 6-digit code of an authenticator app (the key is made under "Set up").
+  Published like the activate page: copy this file to the signdesignandcut-source/website repository as admin/index.html.
+-->
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --text: #1d2330; --muted: #5d6573; --line: #d5d9e0; --field: #ffffff;
+    --accent: #1f5fbf; --accent-text: #ffffff; --ok-bg: #e8f5ea; --ok: #1d6b2c; --bad-bg: #fdecec; --bad: #a32020;
+    --warn-bg: #fff4dc; --warn: #7a5200;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15181d; --card: #1f242b; --text: #e6e9ee; --muted: #a1a9b5; --line: #39404a; --field: #171b21;
+      --accent: #5b9bff; --accent-text: #0d1117; --ok-bg: #173322; --ok: #8fd8a0; --bad-bg: #3a1c1c; --bad: #ff9c9c;
+      --warn-bg: #3a2f14; --warn: #f3cf7a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  main { max-width: 620px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 40px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 14px; }
+  header h1 { font-size: 20px; margin: 0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 14px; }
+  h2 { font-size: 18px; margin: 0 0 12px; }
+  h3 { font-size: 15px; margin: 18px 0 8px; }
+  p { margin: 0 0 12px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  label { display: block; font-weight: 600; font-size: 14px; margin: 12px 0 4px; }
+  label.inline { display: flex; align-items: center; gap: 10px; font-weight: normal; font-size: 16px; margin: 8px 0; }
+  input[type=text], input[type=email], input[type=number], input[type=date], input[type=search], textarea {
+    width: 100%; font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--field); color: var(--text);
+  }
+  input[type=checkbox], input[type=radio] { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
+  textarea { min-height: 70px; resize: vertical; }
+  button, .button { font: inherit; font-size: 16px; border-radius: 8px; padding: 11px 18px; cursor: pointer; border: 1px solid var(--accent);
+    background: transparent; color: var(--accent); text-decoration: none; display: inline-block; text-align: center; }
+  button.main, .button.main { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+  button.wide { width: 100%; margin-top: 16px; }
+  button.danger { border-color: var(--bad); color: var(--bad); }
+  button.small { padding: 6px 12px; font-size: 14px; }
+  button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .row > * { flex: 1 1 auto; min-width: 0; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+  .tabs button { flex: 1; }
+  .tabs button.on { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .msg { display: none; margin: 12px 0 0; padding: 12px 14px; border-radius: 8px; white-space: pre-line; overflow-wrap: anywhere; }
+  .msg.ok { display: block; background: var(--ok-bg); color: var(--ok); }
+  .msg.bad { display: block; background: var(--bad-bg); color: var(--bad); }
+  .msg.warn { display: block; background: var(--warn-bg); color: var(--warn); }
+  .code { font: 600 19px/1.3 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .5px; word-break: break-all; }
+  .key { font: 600 17px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; word-break: break-all; }
+  .list { list-style: none; margin: 0; padding: 0; }
+  .list li { border-top: 1px solid var(--line); padding: 12px 2px; cursor: pointer; }
+  .list li:first-child { border-top: 0; }
+  .list .name { font-weight: 600; }
+  .badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 10px; background: var(--bad-bg); color: var(--bad); margin-left: 6px; }
+  .badge.free { background: var(--ok-bg); color: var(--ok); }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+  dt { color: var(--muted); font-size: 14px; }
+  dd { margin: 0; word-break: break-word; }
+  .pc { border-top: 1px solid var(--line); padding: 10px 0; }
+  .event { border-top: 1px solid var(--line); padding: 8px 0; font-size: 14px; }
+  .features { border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px; margin-top: 4px; }
+  .hidden { display: none !important; }
+  ol { padding-left: 22px; margin: 0 0 12px; }
+  li { margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Licenses</h1>
+    <button id="signOut" class="small hidden" type="button">Sign out</button>
+  </header>
+
+  <!-- signing in -->
+  <section id="signinView" class="card hidden">
+    <h2>Sign in</h2>
+    <form id="signinForm">
+      <label for="email">Your e-mail address</label>
+      <input id="email" type="email" autocomplete="username" required>
+      <label for="code">Code from your authenticator app</label>
+      <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" required>
+      <button class="main wide" type="submit">Sign in</button>
+    </form>
+    <div id="signinMsg" class="msg"></div>
+    <p class="muted" style="margin-top:16px">First time? <a href="#setup" id="toSetup">Set up the authenticator</a></p>
+  </section>
+
+  <!-- setting up the authenticator (once) -->
+  <section id="setupView" class="card hidden">
+    <h2>Set up the authenticator</h2>
+    <p>Once only. The key is made here on this phone and goes nowhere but where you put it.</p>
+    <ol>
+      <li>Press <b>Make a key</b>.</li>
+      <li>Press <b>Add to my authenticator app</b> (on an iPhone it opens Passwords; or type the key into Google Authenticator,
+        Microsoft Authenticator or 1Password by hand).</li>
+      <li>Type the 6-digit code the app shows, to check it works.</li>
+      <li>In Supabase: Edge Functions &gt; Secrets, add <b>SDC_ADMIN_TOTP_SECRET</b> with the key as its value, and
+        <b>SDC_ADMIN_EMAIL</b> with your e-mail address.</li>
+    </ol>
+    <button id="makeKey" class="main" type="button">Make a key</button>
+    <div id="keyBox" class="hidden">
+      <label>The key</label>
+      <div id="keyText" class="key"></div>
+      <div class="row" style="margin-top:10px">
+        <a id="addToApp" class="button main" href="#">Add to my authenticator app</a>
+        <button id="copyKey" type="button">Copy the key</button>
+      </div>
+      <label for="checkCode">Code the app shows</label>
+      <div class="row">
+        <input id="checkCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7">
+        <button id="checkKey" type="button" style="flex:0 0 auto">Check</button>
+      </div>
+      <div id="setupMsg" class="msg"></div>
+    </div>
+    <p class="muted" style="margin-top:16px">A new key signs out every phone, and the old one stops working in the app.
+      <a href="#" id="backToSignin">Back to sign in</a></p>
+  </section>
+
+  <!-- signed in -->
+  <section id="appView" class="hidden">
+    <div class="tabs">
+      <button id="tabNew" type="button" class="on">New license</button>
+      <button id="tabFind" type="button">Find a customer</button>
+    </div>
+
+    <!-- a new license -->
+    <div id="newView" class="card">
+      <h2>New license</h2>
+      <form id="newForm">
+        <label for="nName">Customer name</label>
+        <input id="nName" type="text" autocomplete="off">
+        <label for="nEmail">E-mail address</label>
+        <input id="nEmail" type="email" autocomplete="off" autocapitalize="off">
+        <label for="nCompany">Company</label>
+        <input id="nCompany" type="text" autocomplete="off">
+        <label for="nSeats">Number of PCs</label>
+        <input id="nSeats" type="number" inputmode="numeric" min="1" max="1000" value="3">
+        <label>Features</label>
+        <div class="features">
+          <label class="inline"><input type="checkbox" id="nAll" checked><span><b>All features</b> (also later ones)</span></label>
+          <div id="nFeatures"></div>
+        </div>
+        <label>How long</label>
+        <div id="nHow"></div>
+        <label class="inline"><input type="checkbox" id="nOffline"> May activate with a file (a PC with no internet)</label>
+        <label for="nNotes">Notes (only you see them)</label>
+        <textarea id="nNotes"></textarea>
+        <label class="inline"><input type="checkbox" id="nSend" checked> E-mail the code to the customer</label>
+        <button class="main wide" type="submit" id="issue">Issue</button>
+      </form>
+      <div id="newMsg" class="msg"></div>
+      <div id="newDone" class="hidden" style="margin-top:14px">
+        <label>Activation code</label>
+        <div id="newCode" class="code"></div>
+        <div class="row" style="margin-top:10px">
+          <button id="copyNew" type="button">Copy the code</button>
+          <button id="openNew" type="button">Open the license</button>
+        </div>
+        <button id="another" class="wide" type="button">Make another</button>
+      </div>
+    </div>
+
+    <!-- find a customer -->
+    <div id="findView" class="card hidden">
+      <h2>Find a customer</h2>
+      <form id="findForm" class="row">
+        <input id="q" type="search" placeholder="Name, e-mail, company or code" autocomplete="off" autocapitalize="off">
+        <button type="submit" class="main" style="flex:0 0 auto">Find</button>
+      </form>
+      <p class="muted" style="margin-top:8px" id="findNote">Nothing typed: the newest 25.</p>
+      <ul id="results" class="list"></ul>
+      <div id="findMsg" class="msg"></div>
+    </div>
+
+    <!-- one license -->
+    <div id="oneView" class="hidden">
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <button id="back" class="small" type="button" style="flex:0 0 auto">&larr; Back</button>
+        </div>
+        <h2 id="oName"></h2>
+        <div class="row" style="margin-bottom:12px">
+          <span id="oCode" class="code" style="flex:0 1 auto"></span>
+          <button id="copyCode" class="small" type="button" style="flex:0 0 auto">Copy</button>
+        </div>
+        <dl>
+          <dt>E-mail</dt><dd id="oEmail"></dd>
+          <dt>Company</dt><dd id="oCompany"></dd>
+          <dt>PCs</dt><dd id="oSeats"></dd>
+          <dt>Features</dt><dd id="oFeatures"></dd>
+          <dt>Runs</dt><dd id="oRuns"></dd>
+          <dt>E-mailed</dt><dd id="oEmailed"></dd>
+          <dt>Made</dt><dd id="oMade"></dd>
+          <dt>Notes</dt><dd id="oNotes"></dd>
+        </dl>
+        <div id="oMsg" class="msg"></div>
+        <div class="row" style="margin-top:14px">
+          <button id="resend" type="button">Resend code</button>
+          <button id="extend" type="button">Extend</button>
+          <button id="turn" type="button" class="danger">Turn off</button>
+        </div>
+        <div id="extendBox" class="hidden">
+          <h3>How long it runs</h3>
+          <div id="eHow"></div>
+          <div class="row" style="margin-top:10px">
+            <button id="extendSave" class="main" type="button">Save</button>
+            <button id="extendCancel" type="button">Cancel</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>PCs using this code</h2>
+        <div id="oPcs"></div>
+      </div>
+      <div class="card">
+        <h2>Log</h2>
+        <div id="oLog"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="loadingView" class="card"><p class="muted">Loading...</p></section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var FUNCTION_URL = "https://dpqjcqdjounlocyptqht.supabase.co/functions/v1/sdc-admin";
+  var PUBLISHABLE_KEY = "sb_publishable_YYXUO6A3nue2sZSuePGHbg_PeLb9g0R";
+  var PASS_KEY = "sdc-admin-pass";
+
+  var $ = function (id) { return document.getElementById(id); };
+  var pass = null, features = [], current = null;
+
+  function store(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { } }
+  function stored(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+
+  function show(el, on) { el.classList.toggle("hidden", !on); }
+  function say(el, kind, text) { el.className = "msg" + (kind ? " " + kind : ""); el.textContent = text || ""; }
+
+  function call(action, data) {
+    var body = Object.assign({ action: action, pass: pass }, data || {});
+    return fetch(FUNCTION_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "apikey": PUBLISHABLE_KEY },
+      body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().catch(function () { return { ok: false, message: "The server's answer was not understood (" + r.status + ")." }; });
+    }, function () {
+      return { ok: false, message: "The license server could not be reached. Check the phone has internet." };
+    }).then(function (a) {
+      if (a && a.error === "signed_out") { signOut(); }
+      return a || { ok: false, message: "No answer." };
+    });
+  }
+
+  function busy(btn, on) { if (btn) btn.disabled = on; }
+
+  // ---- views --------------------------------------------------------------------------------------------------
+
+  function view(name) {
+    show($("loadingView"), name === "loading");
+    show($("signinView"), name === "signin");
+    show($("setupView"), name === "setup");
+    show($("appView"), name === "app");
+    show($("signOut"), name === "app");
+  }
+
+  function tab(name) {
+    $("tabNew").classList.toggle("on", name === "new");
+    $("tabFind").classList.toggle("on", name === "find");
+    show($("newView"), name === "new");
+    show($("findView"), name === "find");
+    show($("oneView"), name === "one");
+    window.scrollTo(0, 0);
+  }
+
+  function signOut() {
+    pass = null;
+    store(PASS_KEY, null);
+    view("signin");
+  }
+
+  function signedIn() {
+    view("app");
+    call("features").then(function (a) {
+      if (!a.ok) return;
+      features = a.features || [];
+      buildFeatures();
+    });
+    tab("new");
+  }
+
+  // ---- signing in ---------------------------------------------------------------------------------------------
+
+  $("signinForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var btn = e.target.querySelector("button");
+    busy(btn, true);
+    say($("signinMsg"), "", "");
+    var email = $("email").value.trim();
+    call("signin", { email: email, code: $("code").value.replace(/\s/g, "") }).then(function (a) {
+      busy(btn, false);
+      $("code").value = "";
+      if (!a.ok) { say($("signinMsg"), "bad", a.message); return; }
+      pass = a.pass;
+      store(PASS_KEY, pass);
+      store("sdc-admin-email", email);
+      signedIn();
+    });
+  });
+
+  $("signOut").addEventListener("click", signOut);
+  $("toSetup").addEventListener("click", function (e) { e.preventDefault(); view("setup"); });
+  $("backToSignin").addEventListener("click", function (e) { e.preventDefault(); view("signin"); });
+
+  // ---- setting up: the authenticator key (made here; TOTP, RFC 6238) --------------------------------------------
+
+  var B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", newKey = null;
+
+  function base32(bytes) {
+    var out = "", bits = 0, value = 0;
+    for (var i = 0; i < bytes.length; i++) {
+      value = (value << 8) | bytes[i]; bits += 8;
+      while (bits >= 5) { out += B32[(value >>> (bits - 5)) & 31]; bits -= 5; }
+    }
+    if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+    return out;
+  }
+
+  function codeFor(keyBytes, step) {
+    var msg = new Uint8Array(8), n = step;
+    for (var i = 7; i >= 0; i--) { msg[i] = n & 0xff; n = Math.floor(n / 256); }
+    return crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]).then(function (k) {
+      return crypto.subtle.sign("HMAC", k, msg);
+    }).then(function (sig) {
+      var h = new Uint8Array(sig), o = h[h.length - 1] & 15;
+      var bin = ((h[o] & 127) << 24) | (h[o + 1] << 16) | (h[o + 2] << 8) | h[o + 3];
+      return String(bin % 1000000).padStart(6, "0");
+    });
+  }
+
+  $("makeKey").addEventListener("click", function () {
+    newKey = crypto.getRandomValues(new Uint8Array(20));
+    var text = base32(newKey);
+    $("keyText").textContent = text.replace(/(.{4})/g, "$1 ").trim();
+    $("addToApp").href = "otpauth://totp/" + encodeURIComponent("Sign Design and Cut:Licenses") + "?secret=" + text
+      + "&issuer=" + encodeURIComponent("Sign Design and Cut") + "&algorithm=SHA1&digits=6&period=30";
+    $("makeKey").textContent = "Make a new key";
+    show($("keyBox"), true);
+    say($("setupMsg"), "", "");
+  });
+
+  $("copyKey").addEventListener("click", function () { copy(base32(newKey), $("setupMsg"), "The key is copied."); });
+
+  $("checkKey").addEventListener("click", function () {
+    var typed = $("checkCode").value.replace(/\s/g, "");
+    var step = Math.floor(Date.now() / 30000);
+    Promise.all([codeFor(newKey, step - 1), codeFor(newKey, step), codeFor(newKey, step + 1)]).then(function (codes) {
+      if (codes.indexOf(typed) >= 0) {
+        say($("setupMsg"), "ok", "It works. Now add the two secrets in Supabase (Edge Functions > Secrets):\n"
+          + "SDC_ADMIN_TOTP_SECRET = " + base32(newKey) + "\nSDC_ADMIN_EMAIL = your e-mail address\nThen sign in.");
+      } else {
+        say($("setupMsg"), "bad", "That isn't the code for this key. Check the app shows \"Sign Design and Cut\" and type its newest code.");
+      }
+    });
+  });
+
+  function copy(text, msgEl, done) {
+    var ok = function () { say(msgEl, "ok", done); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(ok, function () { say(msgEl, "warn", "Copying was refused: press and hold the text to copy it."); });
+    } else {
+      say(msgEl, "warn", "Press and hold the text to copy it.");
+    }
+  }
+
+  // ---- how long a license runs (used by New license and Extend) -------------------------------------------------
+
+  function howChooser(box, prefix) {
+    var inAYear = new Date(); inAYear.setFullYear(inAYear.getFullYear() + 1);
+    box.innerHTML =
+      '<label class="inline"><input type="radio" name="' + prefix + 'How" value="never" checked> Never ends</label>' +
+      '<label class="inline"><input type="radio" name="' + prefix + 'How" value="date"> Ends on <input type="date" id="' + prefix + 'Date" style="flex:1"></label>' +
+      '<label class="inline"><input type="radio" name="' + prefix + 'How" value="days"> Runs for <input type="number" id="' + prefix + 'Days" inputmode="numeric" min="1" max="3650" value="30" style="width:90px"> days from the first activation</label>';
+    $(prefix + "Date").value = ymd(inAYear);
+    $(prefix + "Date").addEventListener("focus", function () { box.querySelector('input[value=date]').checked = true; });
+    $(prefix + "Days").addEventListener("focus", function () { box.querySelector('input[value=days]').checked = true; });
+  }
+
+  function ymd(d) {
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+
+  function howRead(box, prefix) {
+    var kind = box.querySelector('input[name=' + prefix + 'How]:checked').value;
+    if (kind === "date") {
+      var p = $(prefix + "Date").value.split("-");
+      // the end of that day on this phone's clock, as License Admin does on the PC
+      var until = p.length === 3 ? new Date(+p[0], +p[1] - 1, +p[2], 23, 59, 59).toISOString() : "";
+      return { kind: "date", date: $(prefix + "Date").value, until: until };
+    }
+    if (kind === "days") return { kind: "days", days: parseInt($(prefix + "Days").value, 10) };
+    return { kind: "never" };
+  }
+
+  function howSet(box, prefix, l) {
+    var kind = l.expires_at ? "date" : l.duration_days != null ? "days" : "never";
+    box.querySelector('input[value=' + kind + ']').checked = true;
+    if (l.expires_at) $(prefix + "Date").value = ymd(new Date(l.expires_at));
+    if (l.duration_days != null) $(prefix + "Days").value = l.duration_days;
+  }
+
+  howChooser($("nHow"), "n");
+  howChooser($("eHow"), "e");
+
+  // ---- a new license --------------------------------------------------------------------------------------------
+
+  function buildFeatures() {
+    var box = $("nFeatures");
+    box.innerHTML = "";
+    features.forEach(function (f) {
+      var l = document.createElement("label");
+      l.className = "inline";
+      var c = document.createElement("input");
+      c.type = "checkbox"; c.value = f.key; c.checked = true;
+      l.appendChild(c);
+      l.appendChild(document.createTextNode(f.name));
+      box.appendChild(l);
+    });
+  }
+
+  // with All features ticked, a feature unticked is left out ("-key"); without it, only the ticked ones
+  function pickedFeatures() {
+    var all = $("nAll").checked, out = all ? ["*"] : [];
+    Array.prototype.forEach.call($("nFeatures").querySelectorAll("input"), function (c) {
+      if (all && !c.checked) out.push("-" + c.value);
+      if (!all && c.checked) out.push(c.value);
+    });
+    return out;
+  }
+
+  $("newForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var btn = $("issue");
+    busy(btn, true);
+    say($("newMsg"), "", "");
+    call("issue", {
+      name: $("nName").value, email: $("nEmail").value, company: $("nCompany").value,
+      seats: parseInt($("nSeats").value, 10), features: pickedFeatures(), expires: howRead($("nHow"), "n"),
+      offline_allowed: $("nOffline").checked, notes: $("nNotes").value, send: $("nSend").checked
+    }).then(function (a) {
+      busy(btn, false);
+      if (!a.ok) { say($("newMsg"), "bad", a.message); return; }
+      current = a.license;
+      var mail = a.email || {};
+      say($("newMsg"), mail.sent ? "ok" : "warn", "The license is made. " + (mail.message || "") + (a.note || ""));
+      $("newCode").textContent = a.license.code;
+      show($("newForm"), false);
+      show($("newDone"), true);
+    });
+  });
+
+  $("copyNew").addEventListener("click", function () { copy($("newCode").textContent, $("newMsg"), "The code is copied."); });
+  $("openNew").addEventListener("click", function () { if (current) openLicense(current.id); });
+  $("another").addEventListener("click", function () {
+    $("newForm").reset();
+    howChooser($("nHow"), "n");
+    buildFeatures();
+    say($("newMsg"), "", "");
+    show($("newForm"), true);
+    show($("newDone"), false);
+  });
+
+  // ---- finding a customer ---------------------------------------------------------------------------------------
+
+  $("tabNew").addEventListener("click", function () { tab("new"); });
+  $("tabFind").addEventListener("click", function () { tab("find"); find(); });
+  $("findForm").addEventListener("submit", function (e) { e.preventDefault(); find(); });
+
+  function find() {
+    say($("findMsg"), "", "");
+    call("find", { q: $("q").value }).then(function (a) {
+      var ul = $("results");
+      ul.innerHTML = "";
+      if (!a.ok) { say($("findMsg"), "bad", a.message); return; }
+      if (!a.licenses.length) { say($("findMsg"), "warn", "No license matches that."); return; }
+      a.licenses.forEach(function (l) {
+        var li = document.createElement("li");
+        var name = document.createElement("div");
+        name.className = "name";
+        name.textContent = (l.customer_name || l.customer_email || "(no name)") + (l.company ? " · " + l.company : "");
+        if (l.revoked) { var b = document.createElement("span"); b.className = "badge"; b.textContent = "Off"; name.appendChild(b); }
+        var sub = document.createElement("div");
+        sub.className = "muted";
+        sub.textContent = l.code + " · PCs " + l.seats_used + " of " + l.seats + (l.customer_email && l.customer_name ? " · " + l.customer_email : "");
+        li.appendChild(name);
+        li.appendChild(sub);
+        li.addEventListener("click", function () { openLicense(l.id); });
+        ul.appendChild(li);
+      });
+    });
+  }
+
+  // ---- one license ----------------------------------------------------------------------------------------------
+
+  var cameFrom = "find";
+
+  function when(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    return isNaN(d) ? "" : d.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+
+  function openLicense(id) {
+    cameFrom = $("newView").classList.contains("hidden") ? "find" : "new";
+    say($("oMsg"), "", "");
+    show($("extendBox"), false);
+    call("license", { id: id }).then(function (a) {
+      if (!a.ok) { say(cameFrom === "new" ? $("newMsg") : $("findMsg"), "bad", a.message); return; }
+      showLicense(a);
+      tab("one");
+    });
+  }
+
+  function showLicense(a) {
+    var l = a.license;
+    current = l;
+    $("oName").textContent = l.customer_name || l.customer_email || "(no name)";
+    $("oCode").textContent = l.code;
+    $("oEmail").textContent = l.customer_email || "-";
+    $("oCompany").textContent = l.company || "-";
+    $("oSeats").textContent = l.seats_used + " of " + l.seats + " in use";
+    $("oFeatures").textContent = l.features_text;
+    $("oRuns").textContent = (l.revoked ? "Turned off" + (l.revoked_reason ? " (" + l.revoked_reason + ")" : "") + " · " : "")
+      + (l.expires_at ? "until " + l.expiry_text : l.expiry_text === "never" ? "never ends" : l.expiry_text)
+      + (l.offline_allowed ? " · may activate with a file" : "");
+    $("oEmailed").textContent = l.emailed_at ? when(l.emailed_at) : "not yet";
+    $("oMade").textContent = when(l.created_at);
+    $("oNotes").textContent = l.notes || "-";
+    $("turn").textContent = l.revoked ? "Turn on" : "Turn off";
+    $("turn").className = l.revoked ? "" : "danger";
+    $("resend").disabled = !l.customer_email;
+
+    var pcs = $("oPcs");
+    pcs.innerHTML = "";
+    if (!a.pcs.length) pcs.innerHTML = '<p class="muted">Not activated on any PC yet.</p>';
+    a.pcs.forEach(function (pc) {
+      var div = document.createElement("div");
+      div.className = "pc";
+      var name = document.createElement("div");
+      name.className = "name";
+      name.style.fontWeight = "600";
+      name.textContent = (pc.machine_name || "(no name)") + (pc.windows_user ? " · " + pc.windows_user : "");
+      if (pc.status !== "active") {
+        var b = document.createElement("span");
+        b.className = "badge free";
+        b.textContent = pc.status === "released" ? "Freed" : "Turned off";
+        name.appendChild(b);
+      }
+      var sub = document.createElement("div");
+      sub.className = "muted";
+      sub.textContent = "Activated " + when(pc.activated_at) + " · last seen " + when(pc.last_seen_at)
+        + (pc.app_version ? " · version " + pc.app_version : "") + (pc.how === "file" ? " · with a file" : "");
+      div.appendChild(name);
+      div.appendChild(sub);
+      if (pc.status === "active") {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "small";
+        btn.style.marginTop = "8px";
+        btn.textContent = "Free this PC";
+        btn.addEventListener("click", function () { freePc(pc, btn); });
+        div.appendChild(btn);
+      }
+      pcs.appendChild(div);
+    });
+
+    var log = $("oLog");
+    log.innerHTML = "";
+    a.events.forEach(function (ev) {
+      var div = document.createElement("div");
+      div.className = "event";
+      div.textContent = when(ev.created_at) + " · " + ev.event + (ev.detail ? ": " + ev.detail : "")
+        + (ev.machine_name ? " · " + ev.machine_name : "");
+      log.appendChild(div);
+    });
+  }
+
+  function after(btn, a, okText) {
+    busy(btn, false);
+    if (!a.ok) { say($("oMsg"), "bad", a.message); return; }
+    if (a.pcs) showLicense(a);
+    say($("oMsg"), "ok", okText || a.message);
+  }
+
+  $("back").addEventListener("click", function () { tab(cameFrom); if (cameFrom === "find") find(); });
+  $("copyCode").addEventListener("click", function () { copy(current.code, $("oMsg"), "The code is copied."); });
+
+  $("resend").addEventListener("click", function () {
+    if (!confirm("E-mail the activation code to " + current.customer_email + " again?")) return;
+    var btn = $("resend");
+    busy(btn, true);
+    call("resend", { id: current.id }).then(function (a) {
+      busy(btn, false);
+      if (!a.ok) { say($("oMsg"), "bad", a.message); return; }
+      $("oEmailed").textContent = when(a.license.emailed_at);
+      say($("oMsg"), "ok", a.message);
+    });
+  });
+
+  function freePc(pc, btn) {
+    var reason = prompt("Free the install on " + (pc.machine_name || "this PC") + "? That PC stops at its next check-in, and the code can be "
+      + "activated on another PC.\n\nReason (only you see it):", "");
+    if (reason === null) return;
+    busy(btn, true);
+    call("free_pc", { id: current.id, pc: pc.id, reason: reason }).then(function (a) {
+      after(btn, a, "The PC's install is free.");
+    });
+  }
+
+  $("extend").addEventListener("click", function () {
+    howSet($("eHow"), "e", current);
+    show($("extendBox"), true);
+  });
+  $("extendCancel").addEventListener("click", function () { show($("extendBox"), false); });
+  $("extendSave").addEventListener("click", function () {
+    var btn = $("extendSave");
+    busy(btn, true);
+    call("extend", { id: current.id, expires: howRead($("eHow"), "e") }).then(function (a) {
+      if (a.ok) show($("extendBox"), false);
+      after(btn, a, "Saved. The customer's PCs pick it up at their next start (or About > Check now).");
+    });
+  });
+
+  $("turn").addEventListener("click", function () {
+    var btn = $("turn");
+    if (current.revoked) {
+      if (!confirm("Turn this license on again?")) return;
+      busy(btn, true);
+      call("turn_on", { id: current.id }).then(function (a) { after(btn, a, "Turned on again."); });
+      return;
+    }
+    var reason = prompt("Turn this license off? Every PC using it stops at its next check-in, and the code can't be activated again "
+      + "(you can turn it on again later).\n\nReason (only you see it):", "");
+    if (reason === null) return;
+    busy(btn, true);
+    call("turn_off", { id: current.id, reason: reason }).then(function (a) { after(btn, a, "Turned off."); });
+  });
+
+  // ---- start ----------------------------------------------------------------------------------------------------
+
+  $("email").value = stored("sdc-admin-email") || "";
+  if (location.hash === "#setup") { view("setup"); return; }
+  pass = stored(PASS_KEY);
+  if (!pass) {
+    call("status").then(function (a) {
+      view("signin");
+      if (a.ok && !a.set_up) say($("signinMsg"), "warn", "Not set up yet: start with \"Set up the authenticator\" below.");
+      else if (!a.ok) say($("signinMsg"), "bad", a.message);
+    });
+    return;
+  }
+  // a pass kept from earlier: still good?
+  call("features").then(function (a) {
+    if (a.ok) signedIn(); else view("signin");
+  });
+})();
+</script>
+</body>
+</html>
