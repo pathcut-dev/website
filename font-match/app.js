@@ -983,6 +983,10 @@
   $("password").addEventListener("keydown", e => { if (e.key === "Enter") signIn(); });
   $("chooseBtn").addEventListener("click", () => $("file").click());
   $("cameraBtn").addEventListener("click", () => $("camera").click());
+  // Take a photo only on a phone or tablet (a touch screen, no mouse); a PC's browser would only open a file window
+  // (owner, 1 Dec: "should not be there on browser. just phone")
+  const phone = window.matchMedia && window.matchMedia("(pointer: coarse) and (hover: none)").matches;
+  $("cameraBtn").classList.toggle("hide", !phone);
   $("file").addEventListener("change", e => takeFile(e.target.files[0]));
   $("camera").addEventListener("change", e => takeFile(e.target.files[0]));
   const drop = $("drop");
