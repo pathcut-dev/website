@@ -69,9 +69,13 @@
     const make = (tt, dk) => { const m = new Uint8Array(w * h); for (let i = 0; i < m.length; i++) m[i] = (g[i] <= tt) === dk ? 1 : 0; return m; };
     // when the box takes in a dark frame the edge says the wrong side is ink: the letters are seldom most of the box,
     // so ink over 60% of it is the other side
-    let m = make(t, inkDark), ink = 0;
-    for (let i = 0; i < m.length; i++) ink += m[i];
-    if (ink > m.length * 0.6) m = make(t, !inkDark);
+    const share = m => { let n = 0; for (let i = 0; i < m.length; i++) n += m[i]; return n / m.length; };
+    let m = make(t, inkDark);
+    if (share(m) > 0.6) {
+      // three tones (red letters, an orange border, white): the ink side split again first, then the other side
+      const t2 = inkDark ? otsu(g, 0, t) : otsu(g, t + 1, 255), m2 = make(t2, inkDark);
+      m = share(m2) <= 0.6 && share(m2) > 0.01 ? m2 : make(t, !inkDark);
+    }
     return m;
   }
 

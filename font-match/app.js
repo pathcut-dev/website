@@ -137,11 +137,14 @@
     const url = URL.createObjectURL(f);
     const im = new Image();
     im.onload = () => {
-      // kept at most 2400 pixels across (enough for lettering, and quick)
-      const k = Math.min(1, 2400 / Math.max(im.width, im.height));
+      // kept at most 2400 pixels across (enough for lettering, and quick); a small picture (a logo off a web page,
+      // 200 pixels) enlarged to 1200, smoothly, so its letters are big enough to read and to see on the screen
+      const big = Math.max(im.width, im.height), k = big > 2400 ? 2400 / big : big < 1200 ? 1200 / big : 1;
       const c = document.createElement("canvas");
       c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
-      c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+      const cg = c.getContext("2d");
+      cg.imageSmoothingEnabled = true; cg.imageSmoothingQuality = "high";
+      cg.drawImage(im, 0, 0, c.width, c.height);
       URL.revokeObjectURL(url);
       state.orig = c;
       state.bright = 0; $("bright").value = 0; $("brightTxt").textContent = "0";
@@ -200,7 +203,8 @@
       d.innerHTML = '<img alt=""><div><b></b><br><span style="color:#6b7486"></span></div>';
       d.querySelector("img").src = "samples/" + s.file;
       d.querySelector("b").textContent = s.title;
-      d.querySelector("span").textContent = "Made with " + s.font;
+      // a real sign or logo (near): not made with a Google font - the closest ones found
+      d.querySelector("span").textContent = (s.near ? "Closest Google fonts: " : "Made with ") + s.font.replace(" and ", ", ");
       d.addEventListener("click", async () => {
         const blob = await (await fetch("samples/" + s.file)).blob();
         takeFile(blob, () => {
@@ -736,7 +740,15 @@
         await new Promise(r => setTimeout(r, 0));
       }
       res.sort((a, b) => b.score - a.score);
-      j.results = res.slice(0, 10);
+      // one of a family made again for other languages (Baloo 2, Baloo Bhai 2, Baloo Bhaijaan 2 ...; Noto Sans HK, JP
+      // ...): the same first word and as alike - the others would fill the list with one design
+      const kept = [];
+      for (const r of res) {
+        const w = r.entry.family.split(" ")[0];
+        if (kept.some(k => k.entry.family.split(" ")[0] === w && Math.abs(k.score - r.score) < 0.6)) continue;
+        kept.push(r);
+      }
+      j.results = kept.slice(0, 10);
     }
     $("rankBusy").innerHTML = "";
     await showAll();

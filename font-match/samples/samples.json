@@ -91,6 +91,20 @@
   "font": "Dancing Script"
  },
  {
+  "file": "burger-king-logo.png",
+  "title": "Burger King logo (real, small)",
+  "words": "BURGER KING",
+  "angle": 0,
+  "rect": {
+   "x": 10,
+   "y": 50,
+   "w": 185,
+   "h": 110
+  },
+  "font": "Nunito Sans and Nunito",
+  "near": true
+ },
+ {
   "file": "burger-king.jpg",
   "title": "Two lines in a bun (rounded bold)",
   "words": "BURGER KING",
