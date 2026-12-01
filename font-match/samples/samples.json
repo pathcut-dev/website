@@ -1,0 +1,93 @@
+[
+ {
+  "file": "darex.jpg",
+  "title": "Darex sign (block capitals)",
+  "words": "DRILL SHARPENER",
+  "angle": -3,
+  "rect": {
+   "x": 481,
+   "y": 550,
+   "w": 650,
+   "h": 119
+  },
+  "font": "Anton"
+ },
+ {
+  "file": "bakery.jpg",
+  "title": "Bakery (slab serif)",
+  "words": "Fresh Bread Daily",
+  "angle": 2,
+  "rect": {
+   "x": 326,
+   "y": 426,
+   "w": 947,
+   "h": 152
+  },
+  "font": "Bitter"
+ },
+ {
+  "file": "hotel.jpg",
+  "title": "Hotel (classic serif)",
+  "words": "The Grand Hotel",
+  "angle": -1.5,
+  "rect": {
+   "x": 331,
+   "y": 419,
+   "w": 938,
+   "h": 139
+  },
+  "font": "Playfair Display"
+ },
+ {
+  "file": "parking.jpg",
+  "title": "Parking (geometric sans)",
+  "words": "PARKING ONLY",
+  "angle": 1,
+  "rect": {
+   "x": 325,
+   "y": 412,
+   "w": 951,
+   "h": 136
+  },
+  "font": "League Spartan"
+ },
+ {
+  "file": "exit.jpg",
+  "title": "Fire exit (condensed)",
+  "words": "FIRE EXIT 24",
+  "angle": -2,
+  "rect": {
+   "x": 492,
+   "y": 399,
+   "w": 615,
+   "h": 160
+  },
+  "font": "Bebas Neue"
+ },
+ {
+  "file": "burger.jpg",
+  "title": "Burger shop (variable weight 600)",
+  "words": "Hamburger Shop",
+  "angle": 2.5,
+  "rect": {
+   "x": 268,
+   "y": 422,
+   "w": 1064,
+   "h": 150
+  },
+  "font": "Montserrat"
+ },
+ {
+  "file": "party.jpg",
+  "title": "Party (joined script)",
+  "words": "Happy Birthday",
+  "angle": -2,
+  "rect": {
+   "x": 396,
+   "y": 412,
+   "w": 809,
+   "h": 177
+  },
+  "font": "Dancing Script"
+ }
+]

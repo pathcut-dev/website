@@ -1,0 +1,339 @@
+// Font Match - the letters of a photo measured and compared with the fonts file (plan part 291,
+// docs/designs/FONT-MATCH-WEBSITE-DESIGN.md). The same measures as tools/font-match-index/build.py: each letter's ink
+// box shrunk to GRID x GRID cells (a cell with at least half ink is set), and its height, width, bottom and advance
+// against the cap height. Runs in the page and in node (the tests: tools/font-match-index/test_match.js).
+(function (root) {
+  "use strict";
+  const GRID = 24, WORDS = GRID * GRID / 32;    // the shape as 18 words of 32 bits
+
+  // ---- the photo's letters -----------------------------------------------------------------------------------
+
+  /** Gray (0-255) of an RGBA image. */
+  function gray(rgba, w, h) {
+    const g = new Uint8Array(w * h);
+    for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (rgba[j] * 299 + rgba[j + 1] * 587 + rgba[j + 2] * 114) / 1000;
+    return g;
+  }
+
+  /** Otsu's threshold of the grays. */
+  function otsu(g) {
+    const hist = new Float64Array(256);
+    for (let i = 0; i < g.length; i++) hist[g[i]]++;
+    let sum = 0;
+    for (let i = 0; i < 256; i++) sum += i * hist[i];
+    let sB = 0, wB = 0, best = 0, t = 128;
+    for (let i = 0; i < 256; i++) {
+      wB += hist[i];
+      if (!wB) continue;
+      const wF = g.length - wB;
+      if (!wF) break;
+      sB += i * hist[i];
+      const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) * (mB - mF);
+      if (v > best) { best = v; t = i; }
+    }
+    return t;
+  }
+
+  /** The ink of the boxed line: 1 where ink. The background is the side of the threshold that runs round the box's
+   *  edges (light letters on a dark sign, or dark on light, however much of the box the letters fill). */
+  function inkMask(g, w, h) {
+    const t = otsu(g);
+    let dark = 0, n = 0;
+    const edge = (x, y) => { n++; if (g[y * w + x] <= t) dark++; };
+    for (let x = 0; x < w; x++) { edge(x, 0); edge(x, h - 1); }
+    for (let y = 1; y < h - 1; y++) { edge(0, y); edge(w - 1, y); }
+    const inkDark = dark < n / 2;     // a light edge: the letters are the dark ones
+    const m = new Uint8Array(w * h);
+    for (let i = 0; i < m.length; i++) m[i] = (g[i] <= t) === inkDark ? 1 : 0;
+    return m;
+  }
+
+  /** The joined pieces of ink (8 neighbours), each {x0, y0, x1, y1 (exclusive), n, id} and the label map. */
+  function pieces(m, w, h) {
+    const lab = new Int32Array(w * h), out = [], stack = new Int32Array(w * h);
+    let id = 0;
+    for (let i = 0; i < m.length; i++) {
+      if (!m[i] || lab[i]) continue;
+      id++;
+      let sp = 0, x0 = w, y0 = h, x1 = 0, y1 = 0, n = 0;
+      stack[sp++] = i; lab[i] = id;
+      while (sp) {
+        const p = stack[--sp], px = p % w, py = (p - px) / w;
+        n++;
+        if (px < x0) x0 = px; if (px >= x1) x1 = px + 1; if (py < y0) y0 = py; if (py >= y1) y1 = py + 1;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = py + dy;
+          if (yy < 0 || yy >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = px + dx;
+            if (xx < 0 || xx >= w) continue;
+            const q = yy * w + xx;
+            if (m[q] && !lab[q]) { lab[q] = id; stack[sp++] = q; }
+          }
+        }
+      }
+      out.push({ x0, y0, x1, y1, n, ids: [id] });
+    }
+    return { list: out, lab };
+  }
+
+  /** The letters of the line, left to right: the pieces of ink with specks, the frame round the line and big
+   *  patches left out, and a dot or an accent joined to the letter under or over it. */
+  function letters(m, w, h) {
+    const { list, lab } = pieces(m, w, h);
+    const tall = list.map(p => p.y1 - p.y0).sort((a, b) => b - a);
+    const big = tall.length ? tall[Math.min(tall.length - 1, Math.floor(tall.length * 0.25))] : h;
+    let keep = list.filter(p => p.n > 12 && (p.y1 - p.y0) > big * 0.08 &&
+      !(p.x1 - p.x0 > w * 0.9 || (p.y1 - p.y0 > h * 0.96 && p.x1 - p.x0 > (p.y1 - p.y0) * 2)));
+    keep.sort((a, b) => a.x0 - b.x0);
+    // a small piece over or under a bigger one (i, j, accents, the dot of ! ?): joined to it (the small ones found
+    // first, then each joined to the big one it overlaps most, whichever comes first from the left)
+    const small = keep.filter(p => (p.y1 - p.y0) < big * 0.4), merged = keep.filter(p => (p.y1 - p.y0) >= big * 0.4).map(p => ({ ...p, ids: p.ids.slice() }));
+    for (const p of small) {
+      let best = null, bestOv = 0;
+      for (const q of merged) {
+        const ov = Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0);
+        if (ov > 0.5 * Math.min(p.x1 - p.x0, q.x1 - q.x0) && ov > bestOv) { best = q; bestOv = ov; }
+      }
+      if (best) {
+        best.x0 = Math.min(best.x0, p.x0); best.x1 = Math.max(best.x1, p.x1); best.y0 = Math.min(best.y0, p.y0); best.y1 = Math.max(best.y1, p.y1);
+        best.ids = best.ids.concat(p.ids); best.n += p.n;
+      } else merged.push({ ...p, ids: p.ids.slice() });     // a full stop, a hyphen: a letter of its own
+    }
+    merged.sort((a, b) => a.x0 - b.x0);
+    return merged.map(p => {
+      const bw = p.x1 - p.x0, bh = p.y1 - p.y0, mask = new Float32Array(bw * bh), set = new Set(p.ids);
+      let ink = 0;
+      for (let y = 0; y < bh; y++)
+        for (let x = 0; x < bw; x++)
+          if (set.has(lab[(p.y0 + y) * w + p.x0 + x])) { mask[y * bw + x] = 1; ink++; }
+      return { x0: p.x0, y0: p.y0, x1: p.x1, y1: p.y1, bits: shrink(mask, bw, bh), ink: ink / (bw * bh) };
+    });
+  }
+
+  /** A letter's ink box shrunk to GRID x GRID cells (area averages, at least half: set), as 32-bit words. */
+  function shrink(mask, bw, bh) {
+    const bits = new Uint32Array(WORDS);
+    for (let gy = 0; gy < GRID; gy++) {
+      const y0 = gy * bh / GRID, y1 = (gy + 1) * bh / GRID;
+      for (let gx = 0; gx < GRID; gx++) {
+        const x0 = gx * bw / GRID, x1 = (gx + 1) * bw / GRID;
+        let tot = 0, area = 0;
+        for (let y = Math.floor(y0); y < Math.min(bh, Math.ceil(y1)); y++) {
+          const wy = Math.min(y + 1, y1) - Math.max(y, y0);
+          if (wy <= 0) continue;
+          for (let x = Math.floor(x0); x < Math.min(bw, Math.ceil(x1)); x++) {
+            const wx = Math.min(x + 1, x1) - Math.max(x, x0);
+            if (wx <= 0) continue;
+            tot += wx * wy * mask[y * bw + x]; area += wx * wy;
+          }
+        }
+        if (area > 0 && tot / area >= 0.5) { const i = gy * GRID + gx; bits[i >> 5] |= (0x80000000 >>> (i & 31)); }
+      }
+    }
+    return bits;
+  }
+
+  /** The photo's letters paired with the words' letters (spaces left out): in order when there are as many; else
+   *  null (the page asks to box the line again or fix the words). */
+  function pair(found, text) {
+    const chars = Array.from(text.replace(/\s+/g, ""));
+    if (chars.length !== found.length || !chars.length) return null;
+    return found.map((f, i) => ({ ...f, ch: chars[i] }));
+  }
+
+  // ---- the fonts file ------------------------------------------------------------------------------------------
+
+  /** One font as drawn in the fonts file (catalog entry + its bytes): per letter {h, w, base, adv, ink, bits} or null. */
+  function readFont(cat, bytes, entry) {
+    const L = cat.letters, R = cat.record, start = entry.i * L.length * R, out = {};
+    for (let k = 0; k < L.length; k++) {
+      const o = start + k * R;
+      if (!bytes[o]) { out[L[k]] = null; continue; }
+      const bits = new Uint32Array(WORDS);
+      for (let b = 0; b < GRID * GRID / 8; b++) bits[b >> 2] |= bytes[o + 6 + b] << (24 - 8 * (b & 3));
+      out[L[k]] = { h: bytes[o + 1] / 64, w: bytes[o + 2] / 64, base: (bytes[o + 3] - 128) / 64, adv: bytes[o + 4] / 64, ink: bytes[o + 5] / 255, bits };
+    }
+    return out;
+  }
+
+  function pop(v) { v -= (v >>> 1) & 0x55555555; v = (v & 0x33333333) + ((v >>> 2) & 0x33333333); return (((v + (v >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24; }
+
+  /** How unlike two shapes are: the cells set in one only, over the cells set in either (0 the same, 1 nothing alike). */
+  function shapeOff(a, b) {
+    let x = 0, o = 0;
+    for (let i = 0; i < WORDS; i++) { x += pop(a[i] ^ b[i]); o += pop(a[i] | b[i]); }
+    return o ? x / o : 1;
+  }
+
+  /**
+   * How alike the photo's letters are to a font (0 - 100). Each letter: its shape; and over the line, the letters'
+   * sizes against each other (the font's heights fitted to the photo's with one scale), how wide each is for its
+   * height, and how heavy. Letters the font hasn't count as unlike.
+   */
+  function alike(photo, font) {
+    let shape = 0, n = 0, sxy = 0, sxx = 0;
+    const used = [];
+    for (const p of photo) {
+      const f = font[p.ch];
+      if (!f) { shape += 1; n++; continue; }
+      shape += shapeOff(p.bits, f.bits); n++;
+      const ph = p.y1 - p.y0;
+      sxy += ph * f.h; sxx += f.h * f.h;
+      used.push([p, f]);
+    }
+    if (!n) return 0;
+    shape /= n;
+    let size = 0, aspect = 0, weight = 0;
+    if (used.length && sxx > 0) {
+      const s = sxy / sxx;     // the photo's pixels per cap height in this font
+      for (const [p, f] of used) {
+        const ph = p.y1 - p.y0, pw = p.x1 - p.x0;
+        size += Math.min(1, Math.abs(ph / s - f.h) / Math.max(0.2, f.h));
+        aspect += Math.min(1, Math.abs(Math.log((pw / ph) / Math.max(0.02, f.w / Math.max(0.02, f.h)))));
+        weight += Math.min(1, Math.abs(p.ink - f.ink) * 2.5);
+      }
+      size /= used.length; aspect /= used.length; weight /= used.length;
+    } else { size = aspect = weight = 1; }
+    const off = shape * 0.55 + aspect * 0.2 + size * 0.15 + weight * 0.10;
+    return Math.max(0, Math.round((1 - off) * 1000) / 10);
+  }
+
+  /** The best of each family, best first: [{entry, score}] (the n best). */
+  function rank(photo, cat, bins, kinds, n) {
+    const best = new Map();
+    for (const e of cat.fonts) {
+      if (kinds && !kinds.includes(e.kind)) continue;
+      const bytes = bins[e.bin];
+      if (!bytes) continue;
+      const score = alike(photo, readFont(cat, bytes, e));
+      const had = best.get(e.family);
+      if (!had || score > had.score) best.set(e.family, { entry: e, score });
+    }
+    return Array.from(best.values()).sort((a, b) => b.score - a.score).slice(0, n || 10);
+  }
+
+  /**
+   * Measures a font's letters drawn by the page itself (a variable font at settings between the fonts file's
+   * samples): draw(ch) gives {top, bottom, width, adv, mask, mw, mh} in pixels (baseline 0, up positive) or null.
+   * The same measures as build.py's draw().
+   */
+  function measureDrawn(chars, draw) {
+    const H = draw("H"), cap = H && H.top > 0 ? H.top : 112, out = {};
+    for (const ch of chars) {
+      const d = draw(ch);
+      if (!d) { out[ch] = null; continue; }
+      let ink = 0;
+      for (let i = 0; i < d.mask.length; i++) ink += d.mask[i];
+      out[ch] = { h: (d.top - d.bottom) / cap, w: d.width / cap, base: d.bottom / cap, adv: d.adv / cap,
+                  ink: ink / (d.mw * d.mh), bits: shrink(d.mask, d.mw, d.mh) };
+    }
+    return out;
+  }
+
+  /**
+   * The best settings of a variable font between the samples: one setting at a time, a step each way, the step
+   * halved when neither is better (a few hundred tries). scoreAt(settings) gives the alike score.
+   */
+  function closeIn(axes, start, scoreAt, rounds) {
+    let at = { ...start }, best = scoreAt(at);
+    const tags = Object.keys(axes);
+    const step = {};
+    for (const t of tags) step[t] = (axes[t][1] - axes[t][0]) / 8;
+    for (let r = 0; r < (rounds || 6); r++) {
+      let better = false;
+      for (const t of tags) {
+        if (!step[t]) continue;
+        for (const dir of [1, -1]) {
+          const v = Math.min(axes[t][1], Math.max(axes[t][0], (at[t] ?? axes[t][2]) + dir * step[t]));
+          if (v === at[t]) continue;
+          const tryAt = { ...at, [t]: v }, s = scoreAt(tryAt);
+          if (s > best) { best = s; at = tryAt; better = true; break; }
+        }
+      }
+      if (!better) for (const t of tags) step[t] /= 2;
+    }
+    return { at, score: best };
+  }
+
+  // ---- joined letters (script): the whole line -----------------------------------------------------------------
+
+  const ROWS = 32;
+
+  /** The photo's line as ROWS rows of cells (the ink's box, shrunk; a cell at least half ink is set). */
+  function lineCells(m, w, h, found) {
+    const x0 = Math.min(...found.map(f => f.x0)), x1 = Math.max(...found.map(f => f.x1));
+    const y0 = Math.min(...found.map(f => f.y0)), y1 = Math.max(...found.map(f => f.y1));
+    const bw = x1 - x0, bh = y1 - y0, cols = Math.max(4, Math.round(ROWS * bw / bh)), cells = new Uint8Array(ROWS * cols);
+    for (let r = 0; r < ROWS; r++)
+      for (let c = 0; c < cols; c++) {
+        let n = 0, t = 0;
+        for (let y = Math.floor(y0 + r * bh / ROWS); y < y0 + (r + 1) * bh / ROWS; y++)
+          for (let x = Math.floor(x0 + c * bw / cols); x < x0 + (c + 1) * bw / cols; x++) { t++; n += m[y * w + x]; }
+        cells[r * cols + c] = t && n / t >= 0.5 ? 1 : 0;
+      }
+    return { cells, cols, aspect: bw / bh };
+  }
+
+  /** A font's line of these words put together from the fonts file's letters (each in its advance, its box at its
+   *  height and baseline), as ROWS rows of cells over the ink's box. */
+  function fontLine(font, chars) {
+    let x = 0, lo = Infinity, hi = -Infinity, left = Infinity, right = -Infinity;
+    const placed = [];
+    for (const ch of chars) {
+      const f = font[ch];
+      if (!f) { x += 0.5; continue; }
+      const lx = x + Math.max(0, (f.adv - f.w) / 2);
+      placed.push([f, lx]);
+      lo = Math.min(lo, f.base); hi = Math.max(hi, f.base + f.h); left = Math.min(left, lx); right = Math.max(right, lx + f.w);
+      x += f.adv;
+    }
+    if (!placed.length || hi <= lo) return null;
+    const bw = right - left, bh = hi - lo, cols = Math.max(4, Math.round(ROWS * bw / bh)), cells = new Uint8Array(ROWS * cols);
+    for (const [f, lx] of placed) {
+      const c0 = (lx - left) / bw * cols, c1 = (lx + f.w - left) / bw * cols, r0 = (hi - f.base - f.h) / bh * ROWS, r1 = (hi - f.base) / bh * ROWS;
+      for (let r = Math.max(0, Math.floor(r0)); r < Math.min(ROWS, Math.ceil(r1)); r++)
+        for (let c = Math.max(0, Math.floor(c0)); c < Math.min(cols, Math.ceil(c1)); c++) {
+          const gy = Math.min(GRID - 1, Math.floor((r + 0.5 - r0) / (r1 - r0) * GRID)), gx = Math.min(GRID - 1, Math.floor((c + 0.5 - c0) / (c1 - c0) * GRID));
+          if (gy < 0 || gx < 0) continue;
+          const i = gy * GRID + gx;
+          if (f.bits[i >> 5] & (0x80000000 >>> (i & 31))) cells[r * cols + c] = 1;
+        }
+    }
+    return { cells, cols, aspect: bw / bh };
+  }
+
+  /** How alike the photo's line is to a font's line of the same words (0 - 100): the cells set in one only, over
+   *  the cells set in either (the font's line stretched to the photo's width), and how much wider or narrower. */
+  function alikeLine(photoLine, font, text) {
+    const fl = fontLine(font, Array.from(text.replace(/\s+/g, "")));
+    if (!fl) return 0;
+    const pc = photoLine.cols;
+    let x = 0, o = 0;
+    for (let r = 0; r < ROWS; r++)
+      for (let c = 0; c < pc; c++) {
+        const a = photoLine.cells[r * pc + c], b = fl.cells[r * fl.cols + Math.min(fl.cols - 1, Math.floor(c * fl.cols / pc))];
+        if (a !== b) x++;
+        if (a || b) o++;
+      }
+    const shape = o ? x / o : 1, width = Math.min(1, Math.abs(Math.log(photoLine.aspect / fl.aspect)));
+    return Math.max(0, Math.round((1 - (shape * 0.75 + width * 0.25)) * 1000) / 10);
+  }
+
+  /** The best of each family by the whole line, best first. */
+  function rankLine(photoLine, text, cat, bins, kinds, n) {
+    const best = new Map();
+    for (const e of cat.fonts) {
+      if (kinds && !kinds.includes(e.kind)) continue;
+      const bytes = bins[e.bin];
+      if (!bytes) continue;
+      const score = alikeLine(photoLine, readFont(cat, bytes, e), text);
+      const had = best.get(e.family);
+      if (!had || score > had.score) best.set(e.family, { entry: e, score });
+    }
+    return Array.from(best.values()).sort((a, b) => b.score - a.score).slice(0, n || 10);
+  }
+
+  root.FontMatch = { GRID, gray, otsu, inkMask, letters, shrink, pair, readFont, shapeOff, alike, rank, measureDrawn, closeIn, lineCells, fontLine, alikeLine, rankLine };
+  if (typeof module !== "undefined") module.exports = root.FontMatch;
+})(typeof window !== "undefined" ? window : globalThis);

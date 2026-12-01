@@ -1,0 +1,14 @@
+The parts Font Match uses (all in this folder, so the page needs no outside server for them):
+
+- Tesseract.js 5.1.1 (tesseract.min.js, worker.min.js) and tesseract.js-core 5.1.1 (tesseract-core-*.wasm.js):
+  Apache License 2.0, Copyright the Tesseract.js authors. https://github.com/naptha/tesseract.js
+- eng.traineddata.gz (Tesseract's English, tessdata 4.0.0): Apache License 2.0, Google. https://github.com/tesseract-ocr/tessdata
+- fontkit 2.0.4 (fontkit.min.js, bundled with its parts: restructure, unicode-properties, brotli ...): MIT, Devon Govett.
+  https://github.com/foliojs/fontkit
+- woff2.min.js: wawoff2 2.0.1 (Google's WOFF2 decoder compiled to WebAssembly): MIT, fontello; woff2: MIT, Google.
+  https://github.com/fontello/wawoff2
+- paper-core.min.js (Paper.js 0.12.18): MIT, Juerg Lehni and Jonathan Puckey. http://paperjs.org
+- pdf-lib.min.js (pdf-lib 1.17.1): MIT, Andrew Dillon. https://github.com/Hopding/pdf-lib
+
+The fonts themselves come from Google Fonts (fonts.gstatic.com) when needed: SIL Open Font License 1.1 or Apache 2.0,
+free to use also for signs that are sold.

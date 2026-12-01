@@ -1,0 +1,698 @@
+// Font Match - the page (plan part 291, docs/designs/FONT-MATCH-WEBSITE-DESIGN.md). The matching is match.js.
+(function () {
+  "use strict";
+  const FUNCTION_URL = "https://dpqjcqdjounlocyptqht.supabase.co/functions/v1/sdc-admin";
+  const PUBLISHABLE_KEY = "sb_publishable_YYXUO6A3nue2sZSuePGHbg_PeLb9g0R";     // (the same as the phone license page's: a publishable key only)
+  const FM = window.FontMatch;
+  const $ = id => document.getElementById(id);
+  // ?data=folder (a test run on a PC: the fonts file from that folder, no sign-in; on the website there is none)
+  const LOCAL = new URLSearchParams(location.search).get("data");
+
+  const state = { img: null, quad: null, angle: 0, slant: false, line: null, found: [], conf: [], catalog: null, bins: {},
+                  binsUrl: {}, results: [], fonts: new Map(), pick: null, at: {}, foundAt: {} };
+
+  // ---- steps -----------------------------------------------------------------------------------------------------
+
+  function show(id) {
+    for (const s of ["signin", "s1", "s2", "s3", "s4", "s5"]) $(s).classList.toggle("hide", s !== id);
+    const n = { s1: 1, s2: 2, s3: 3, s4: 4, s5: 4 }[id] || 0;
+    $("steps").classList.toggle("hide", id === "signin");
+    for (const el of document.querySelectorAll(".st")) {
+      const k = +el.dataset.step;
+      el.classList.toggle("on", k === n);
+      el.classList.toggle("done", k < n);
+      el.querySelector("b").innerHTML = k < n ? "&#10003;" : k;
+    }
+    window.scrollTo(0, 0);
+  }
+
+  // ---- signing in and the fonts file -----------------------------------------------------------------------------
+
+  async function call(action, body) {
+    const r = await fetch(FUNCTION_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", apikey: PUBLISHABLE_KEY },
+      body: JSON.stringify({ action, ...body }),
+    });
+    return r.json();
+  }
+
+  async function signIn() {
+    $("signinMsg").textContent = "";
+    $("signinBtn").disabled = true;
+    try {
+      const r = await call("signin", { email: $("email").value, code: $("code").value });
+      if (!r.ok) { $("signinMsg").textContent = r.message || "Not signed in."; return; }
+      try { sessionStorage.setItem("fm_pass", r.pass); } catch (_) { /* private window: signed in for this page only */ }
+      state.pass = r.pass;
+      await startFonts();
+    } catch (e) {
+      $("signinMsg").textContent = "The server could not be reached: " + e.message;
+    } finally { $("signinBtn").disabled = false; }
+  }
+
+  /** The fonts file's addresses (handed out for a short time to a signed-in visitor), and its list of fonts. */
+  async function startFonts() {
+    if (LOCAL) {
+      state.catalogUrl = LOCAL.replace(/\/?$/, "/") + "catalog.json";
+      for (const k of ["sans-serif", "serif", "display", "handwriting", "monospace"]) state.binsUrl[k] = LOCAL.replace(/\/?$/, "/") + k + ".bin";
+    } else {
+      const r = await call("fontmatch", { pass: state.pass });
+      if (!r.ok) {
+        try { sessionStorage.removeItem("fm_pass"); } catch (_) { }
+        show("signin");
+        $("signinMsg").textContent = r.message || "Please sign in again.";
+        return;
+      }
+      state.catalogUrl = r.catalog;
+      state.binsUrl = r.bins;
+    }
+    show("s1");
+    $("fontsBusy").textContent = "Getting the list of fonts...";
+    state.catalog = await (await fetch(state.catalogUrl)).json();
+    const families = new Set(state.catalog.fonts.map(f => f.family)).size;
+    $("fontsBusy").textContent = families.toLocaleString() + " Google fonts ready.";
+    $("fromN").textContent = "from " + families.toLocaleString() + " Google fonts, best first";
+    // the fonts file's parts, in the background (kept by the browser after the first visit)
+    for (const k of Object.keys(state.binsUrl)) loadBin(k);
+  }
+
+  /** A part of the fonts file, kept by the browser after the first visit (the addresses change at every visit, so
+   *  it is kept under its own name and the fonts file's date). */
+  function loadBin(kind) {
+    if (!state.bins[kind]) state.bins[kind] = (async () => {
+      const key = "https://font-match.local/" + (state.catalog && state.catalog.made || "") + "/" + kind + ".bin";
+      let cache = null;
+      try { cache = await caches.open("font-match"); } catch (_) { /* no cache here (a private window): downloaded each time */ }
+      if (cache) {
+        const had = await cache.match(key);
+        if (had) return new Uint8Array(await had.arrayBuffer());
+      }
+      const r = await fetch(state.binsUrl[kind]);
+      if (!r.ok) throw new Error("The fonts file could not be downloaded (" + r.status + ").");
+      const b = await r.arrayBuffer();
+      if (cache) {
+        try {
+          await cache.put(key, new Response(b));
+          // older dates of the fonts file go
+          for (const req of await cache.keys()) if (!req.url.includes("/" + (state.catalog && state.catalog.made) + "/")) await cache.delete(req);
+        } catch (_) { /* not kept: downloaded again next time */ }
+      }
+      return new Uint8Array(b);
+    })();
+    return state.bins[kind];
+  }
+
+  // ---- 1: the photo ----------------------------------------------------------------------------------------------
+
+  function takeFile(f, then) {
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    const im = new Image();
+    im.onload = () => {
+      // kept at most 2400 pixels across (enough for lettering, and quick)
+      const k = Math.min(1, 2400 / Math.max(im.width, im.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+      c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      state.img = c;
+      const w = c.width, h = c.height;
+      state.angle = 0; state.slant = false;
+      state.rect = { x: w * 0.1, y: h * 0.35, w: w * 0.8, h: h * 0.3 };
+      state.quad = null;
+      $("angle").value = 0;
+      angleText();
+      show("s2");
+      if (then) then();
+      drawBox();
+    };
+    im.onerror = () => alert("That file could not be read as a picture.");
+    im.src = url;
+  }
+
+  /** The built-in samples (samples/samples.json): signs made with known fonts, each with its box. */
+  async function showSamples() {
+    let list = [];
+    try { list = await (await fetch("samples/samples.json")).json(); } catch (_) { return; }
+    const box = $("samples");
+    for (const s of list) {
+      const d = document.createElement("div");
+      d.className = "sample";
+      d.innerHTML = '<img alt=""><div><b></b><br><span style="color:#6b7486"></span></div>';
+      d.querySelector("img").src = "samples/" + s.file;
+      d.querySelector("b").textContent = s.title;
+      d.querySelector("span").textContent = "Made with " + s.font;
+      d.addEventListener("click", async () => {
+        const blob = await (await fetch("samples/" + s.file)).blob();
+        takeFile(blob, () => {
+          state.rect = { ...s.rect };
+          state.angle = s.angle;
+          state.autoDone = true;
+          $("angle").value = s.angle;
+          angleText();
+          $("angleNote").textContent = "The sample's box: press Next to read the letters.";
+        });
+      });
+      box.appendChild(d);
+    }
+  }
+
+  // ---- 2: the box ------------------------------------------------------------------------------------------------
+
+  /** The box's four corners in the photo (top left, top right, bottom right, bottom left). */
+  function corners() {
+    if (state.slant && state.quad) return state.quad;
+    const r = state.rect, cx = r.x + r.w / 2, cy = r.y + r.h / 2, a = state.angle * Math.PI / 180;
+    const pts = [[-r.w / 2, -r.h / 2], [r.w / 2, -r.h / 2], [r.w / 2, r.h / 2], [-r.w / 2, r.h / 2]];
+    return pts.map(([x, y]) => [cx + x * Math.cos(a) - y * Math.sin(a), cy + x * Math.sin(a) + y * Math.cos(a)]);
+  }
+
+  function drawBox() {
+    const c = $("boxCanvas"), im = state.img;
+    const scale = Math.min(1, 900 / im.width);
+    c.width = Math.round(im.width * scale); c.height = Math.round(im.height * scale);
+    state.view = scale;
+    const g = c.getContext("2d");
+    g.drawImage(im, 0, 0, c.width, c.height);
+    const q = corners().map(([x, y]) => [x * scale, y * scale]);
+    g.fillStyle = "#2f8cff22"; g.strokeStyle = "#2f8cff"; g.lineWidth = 2; g.setLineDash([7, 5]);
+    g.beginPath(); q.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.fill(); g.stroke();
+    g.setLineDash([]);
+    // the handles the same size on the screen however big the photo is shown (a finger on a phone)
+    const shown = c.getBoundingClientRect().width || c.width, hs = Math.max(6, 9 * c.width / shown);
+    for (const [x, y] of q) { g.fillStyle = "#fff"; g.fillRect(x - hs, y - hs, hs * 2, hs * 2); g.strokeRect(x - hs, y - hs, hs * 2, hs * 2); }
+  }
+
+  function boxDrag() {
+    const c = $("boxCanvas");
+    let drag = null;
+    const at = e => {
+      const r = c.getBoundingClientRect(), k = c.width / r.width;
+      return [(e.clientX - r.left) * k / state.view, (e.clientY - r.top) * k / state.view];
+    };
+    c.addEventListener("pointerdown", e => {
+      const r = c.getBoundingClientRect(), p = at(e), q = corners(), near = 22 * (c.width / (r.width || c.width)) / state.view;
+      const i = q.findIndex(([x, y]) => Math.hypot(x - p[0], y - p[1]) < near * 1.5);
+      if (i >= 0) drag = { corner: i, from: p };
+      else drag = { move: true, from: p, rect: { ...state.rect }, quad: state.quad && state.quad.map(v => v.slice()) };
+      c.setPointerCapture(e.pointerId);
+    });
+    c.addEventListener("pointermove", e => {
+      if (!drag) return;
+      const p = at(e), dx = p[0] - drag.from[0], dy = p[1] - drag.from[1];
+      if (drag.move) {
+        if (state.slant) state.quad = drag.quad.map(([x, y]) => [x + dx, y + dy]);
+        else state.rect = { ...drag.rect, x: drag.rect.x + dx, y: drag.rect.y + dy };
+      } else if (state.slant) {
+        state.quad[drag.corner] = p;
+      } else {
+        // a corner: the opposite one stays (the box in its own turned frame)
+        const q = corners(), o = q[(drag.corner + 2) % 4], a = state.angle * Math.PI / 180;
+        const ux = Math.cos(a), uy = Math.sin(a), vx = -Math.sin(a), vy = Math.cos(a);
+        const ddx = p[0] - o[0], ddy = p[1] - o[1];
+        const w = Math.abs(ddx * ux + ddy * uy), h = Math.abs(ddx * vx + ddy * vy);
+        const cx = (p[0] + o[0]) / 2, cy = (p[1] + o[1]) / 2;
+        state.rect = { x: cx - w / 2, y: cy - h / 2, w: Math.max(10, w), h: Math.max(6, h) };
+      }
+      drawBox();
+    });
+    c.addEventListener("pointerup", () => { drag = null; });
+  }
+
+  function angleText() { $("angleTxt").textContent = (+state.angle).toFixed(1).replace(".0", "") + "°"; }
+
+  /** The boxed line taken out of the photo, straight: each pixel from the four corners (bilinear), about 200
+   *  pixels high. */
+  function takeLine() {
+    const q = corners(), im = state.img;
+    const top = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), left = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]);
+    const H = Math.max(40, Math.min(240, Math.round(left))), W = Math.max(40, Math.min(3000, Math.round(top * H / left)));
+    const src = im.getContext("2d").getImageData(0, 0, im.width, im.height).data, sw = im.width, sh = im.height;
+    const out = new ImageData(W, H);
+    for (let y = 0; y < H; y++) {
+      const v = (y + 0.5) / H;
+      for (let x = 0; x < W; x++) {
+        const u = (x + 0.5) / W;
+        const px = (1 - v) * ((1 - u) * q[0][0] + u * q[1][0]) + v * ((1 - u) * q[3][0] + u * q[2][0]);
+        const py = (1 - v) * ((1 - u) * q[0][1] + u * q[1][1]) + v * ((1 - u) * q[3][1] + u * q[2][1]);
+        const ix = Math.max(0, Math.min(sw - 1, Math.round(px))), iy = Math.max(0, Math.min(sh - 1, Math.round(py)));
+        const s = (iy * sw + ix) * 4, d = (y * W + x) * 4;
+        out.data[d] = src[s]; out.data[d + 1] = src[s + 1]; out.data[d + 2] = src[s + 2]; out.data[d + 3] = 255;
+      }
+    }
+    const c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    c.getContext("2d").putImageData(out, 0, 0);
+    return c;
+  }
+
+  /** The turn that makes the boxed letters most level: the one whose rows of ink are most uneven (letters' tops and
+   *  bottoms line up). Tried from -15 to 15 degrees. */
+  function findAngle() {
+    const keep = state.angle;
+    let best = 0, bestV = -1;
+    for (let a = -15; a <= 15; a += 0.5) {
+      state.angle = a;
+      const c = takeLine(), g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+      const m = FM.inkMask(g, c.width, c.height);
+      let mean = 0;
+      const rows = new Float64Array(c.height);
+      for (let y = 0; y < c.height; y++) { let s = 0; for (let x = 0; x < c.width; x++) s += m[y * c.width + x]; rows[y] = s; mean += s; }
+      mean /= c.height;
+      let v = 0;
+      for (const r of rows) v += (r - mean) * (r - mean);
+      if (v > bestV) { bestV = v; best = a; }
+    }
+    state.angle = keep;
+    return best;
+  }
+
+  // ---- 3: the letters --------------------------------------------------------------------------------------------
+
+  let worker = null;
+  async function reader() {
+    if (!worker) {
+      worker = await Tesseract.createWorker("eng", 1, {
+        workerPath: "vendor/worker.min.js", corePath: "vendor/", langPath: "vendor/", gzip: true,
+      });
+      await worker.setParameters({ tessedit_pageseg_mode: "7" });     // one line of text
+    }
+    return worker;
+  }
+
+  async function readLetters() {
+    state.line = takeLine();
+    const c = state.line, g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+    state.mask = FM.inkMask(g, c.width, c.height);
+    state.found = FM.letters(state.mask, c.width, c.height);
+    show("s3");
+    drawLine([]);
+    $("readBusy").textContent = "Reading the letters...";
+    $("words").value = "";
+    let text = "", conf = [];
+    try {
+      const w = await reader();
+      // the reader works best on dark letters on white: the ink drawn black
+      const clean = document.createElement("canvas");
+      clean.width = c.width + 40; clean.height = c.height + 40;
+      const cg = clean.getContext("2d");
+      cg.fillStyle = "#fff"; cg.fillRect(0, 0, clean.width, clean.height);
+      const id = cg.getImageData(20, 20, c.width, c.height);
+      for (let i = 0; i < state.mask.length; i++) if (state.mask[i]) { id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = 0; }
+      cg.putImageData(id, 20, 20);
+      const r = await w.recognize(clean);
+      text = (r.data.text || "").replace(/\s+/g, " ").trim();
+      for (const s of (r.data.symbols || [])) conf.push(s.confidence);
+    } catch (e) { text = ""; }
+    $("readBusy").textContent = "";
+    $("words").value = text;
+    state.conf = conf;
+    countLetters();
+  }
+
+  function drawLine(unsure) {
+    const src = state.line, c = $("lineCanvas");
+    c.width = src.width; c.height = src.height;
+    const g = c.getContext("2d");
+    g.drawImage(src, 0, 0);
+    g.lineWidth = Math.max(2, src.height / 90);
+    state.found.forEach((f, i) => {
+      g.strokeStyle = unsure.includes(i) ? "#ff5a5a" : "#3ca0ff";
+      g.strokeRect(f.x0 - 1, f.y0 - 1, f.x1 - f.x0 + 2, f.y1 - f.y0 + 2);
+    });
+  }
+
+  function countLetters() {
+    const want = $("words").value.replace(/\s+/g, "").length, n = state.found.length;
+    const unsure = [];
+    state.conf.forEach((cf, i) => { if (cf < 60 && i < n) unsure.push(i); });
+    drawLine(unsure);
+    const ok = want === n && n > 0, joined = n > 0 && n < want;
+    $("count").innerHTML = ok ? '<span class="good">&#10003; ' + n + " letters found</span>"
+      : joined ? '<span class="good">&#10003; joined letters (script): the whole line is compared</span>'
+      : '<span class="warn">' + n + " letters found in the photo, " + want + " in the words: fix the words, or box the line again</span>";
+    $("findBtn").disabled = !(ok || joined);
+  }
+
+  // ---- 4: the closest fonts --------------------------------------------------------------------------------------
+
+  async function findFonts() {
+    const text = $("words").value;
+    state.photo = FM.pair(state.found, text);
+    state.text = text;
+    state.chars = Array.from(new Set(Array.from(text.replace(/\s+/g, "")).concat(["H"])));
+    // letters that are joined (script): the whole line is compared instead of letter by letter
+    state.whole = !state.photo;
+    if (state.whole) {
+      if (!state.found.length) return;
+      state.photoLine = FM.lineCells(state.mask, state.line.width, state.line.height, state.found);
+    }
+    const score = letters => state.whole ? FM.alikeLine(state.photoLine, letters, state.text) : FM.alike(state.photo, letters);
+    state.score = score;
+    show("s4");
+    drawSmall();
+    $("list").innerHTML = "";
+    $("more").classList.add("hide");
+    $("rankBusy").innerHTML = 'Comparing with every font...<div class="bar"><div id="rankBar"></div></div>';
+    const kind = $("kind").value;
+    const kinds = kind ? [kind] : state.catalog.kinds;
+    for (let i = 0; i < kinds.length; i++) {
+      state.bins[kinds[i]] = await loadBin(kinds[i]);
+      $("rankBar").style.width = Math.round((i + 1) / kinds.length * 60) + "%";
+    }
+    const bins = {};
+    for (const k of kinds) bins[k] = await state.bins[k];
+    await new Promise(r => setTimeout(r, 20));
+    let res = state.whole ? FM.rankLine(state.photoLine, state.text, state.catalog, bins, kinds, 14)
+                          : FM.rank(state.photo, state.catalog, bins, kinds, 14);
+    // the variable fonts among the best: their best settings between the samples, with the font itself
+    for (let i = 0; i < res.length; i++) {
+      $("rankBar").style.width = Math.round(60 + (i + 1) / res.length * 40) + "%";
+      const r = res[i];
+      if (!r.entry.axes) continue;
+      try {
+        const font = await fontOf(r.entry);
+        const axes = usableAxes(font);
+        const start = { ...(r.entry.at || {}) };
+        const best = FM.closeIn(axes, start, at => score(drawnLetters(font, at)), 5);
+        r.at = best.at; r.score = Math.max(r.score, best.score);
+      } catch (e) { console.warn("settings", r.entry.family, e && e.message); /* the sample's settings stay */ }
+    }
+    res.sort((a, b) => b.score - a.score);
+    state.results = res.slice(0, 10);
+    $("rankBusy").innerHTML = "";
+    await showResults(7);
+  }
+
+  /** A font file, read once (fontkit reads WOFF2 and every setting of a variable font). */
+  async function fontOf(entry) {
+    if (!state.fonts.has(entry.url)) {
+      // unpacked to TrueType first (Google's own WOFF2 decoder): fontkit gives a WOFF2 font at other settings
+      // without its character table, a TrueType one properly
+      state.fonts.set(entry.url, fetch(entry.url).then(r => r.arrayBuffer()).then(async b => {
+        let u8 = new Uint8Array(b);
+        if (u8[0] === 0x77 && u8[1] === 0x4F && u8[2] === 0x46 && u8[3] === 0x32) u8 = new Uint8Array(await woff2Decompress(u8));
+        return fontkit.create(u8);
+      }));
+    }
+    return state.fonts.get(entry.url);
+  }
+
+  /** A variable font's settings: tag -> [min, max, default]. */
+  function usableAxes(font) {
+    const out = {}, va = font.variationAxes || {};
+    for (const t of Object.keys(va)) if (va[t].min !== va[t].max) out[t] = [va[t].min, va[t].max, va[t].default];
+    return out;
+  }
+
+  const drawCache = new Map();
+  /** The photo's letters drawn in this font at these settings, measured as the fonts file measures them. */
+  function drawnLetters(font, at) {
+    const key = font.postscriptName + JSON.stringify(at) + state.chars.join("");
+    if (drawCache.has(key)) return drawCache.get(key);
+    const f = at && Object.keys(at).length ? font.getVariation(at) : font;
+    const chars = state.chars;
+    const EM = 160, c = document.createElement("canvas");
+    c.width = EM * 3; c.height = EM * 3;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    const m = FM.measureDrawn(chars, ch => {
+      const gl = f.glyphForCodePoint(ch.codePointAt(0));
+      if (!gl || !gl.id) return null;
+      const s = EM / f.unitsPerEm;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.clearRect(0, 0, c.width, c.height);
+      g.setTransform(s, 0, 0, -s, EM, EM * 2);
+      g.beginPath();
+      gl.path.toFunction()(g);
+      g.fillStyle = "#000"; g.fill("nonzero");
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4 + 3] > 0) {
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+      if (x1 < 0) return null;
+      const mw = x1 - x0 + 1, mh = y1 - y0 + 1, mask = new Float32Array(mw * mh);
+      for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) mask[y * mw + x] = d[((y0 + y) * c.width + x0 + x) * 4 + 3] / 255;
+      return { top: EM * 2 - y0, bottom: EM * 2 - y1 - 1, width: mw, adv: gl.advanceWidth * s, mask, mw, mh };
+    });
+    drawCache.set(key, m);
+    return m;
+  }
+
+  function drawSmall() {
+    const s = state.line, c = $("photoSmall");
+    c.width = s.width; c.height = s.height;
+    c.getContext("2d").drawImage(s, 0, 0);
+  }
+
+  function settingsText(r) {
+    if (!r.entry.axes) return r.entry.weight ? "not variable" + (r.entry.weight !== 400 ? ", weight " + r.entry.weight : "") + (r.entry.style === "italic" ? ", italic" : "") : "not variable";
+    const names = { wght: "Weight", wdth: "Width", opsz: "Size", slnt: "Slant", GRAD: "Grade" };
+    const at = r.at || r.entry.at || {};
+    const parts = Object.keys(at).filter(t => names[t]).map(t => names[t] + " " + Math.round(at[t]));
+    return parts.length ? parts.join(", ") : "variable";
+  }
+
+  async function showResults(n) {
+    const list = $("list");
+    list.innerHTML = "";
+    const res = state.results.slice(0, n);
+    for (let i = 0; i < res.length; i++) {
+      const r = res[i];
+      const d = document.createElement("div");
+      d.className = "res" + (i === 0 ? " sel" : "");
+      d.innerHTML = '<div class="n">' + (i + 1) + '</div><div class="nm"><b></b><span style="color:#5b6477"></span><br><span class="' +
+        (r.score >= 85 ? "good" : "warn") + '">' + r.score.toFixed(0) + "% alike</span></div><canvas></canvas>";
+      d.querySelector("b").textContent = r.entry.family;
+      d.querySelector("span").textContent = settingsText(r);
+      d.addEventListener("click", () => pick(r));
+      list.appendChild(d);
+      try { await drawOver(d.querySelector("canvas"), r); } catch (e) { console.warn("overlay", r.entry.family, e && e.message); }
+    }
+    $("more").classList.toggle("hide", n >= state.results.length);
+  }
+
+  /** The font's words drawn over the photo's ink (pink), at the photo's letter height and baseline. */
+  async function drawOver(c, r) {
+    const font = await fontOf(r.entry), at = r.at || r.entry.at || {};
+    const f = Object.keys(at).length ? font.getVariation(at) : font;
+    const line = state.line, mask = state.mask, W = line.width, H = line.height;
+    // only the part with the letters (and a little round it)
+    const pad = Math.round(H * 0.05);
+    const lx0 = Math.max(0, Math.min(...state.found.map(f => f.x0)) - pad), lx1 = Math.min(W, Math.max(...state.found.map(f => f.x1)) + pad);
+    const ly0 = Math.max(0, Math.min(...state.found.map(f => f.y0)) - pad), ly1 = Math.min(H, Math.max(...state.found.map(f => f.y1)) + pad);
+    c.width = lx1 - lx0; c.height = ly1 - ly0;
+    c.style.flex = "none"; c.style.height = "60px"; c.style.width = Math.round(60 * c.width / c.height) + "px"; c.style.maxWidth = "100%";
+    const g = c.getContext("2d");
+    g.translate(-lx0, -ly0);
+    const pink = g.createImageData(W, H);
+    for (let i = 0; i < mask.length; i++) if (mask[i]) { pink.data[i * 4] = 255; pink.data[i * 4 + 1] = 179; pink.data[i * 4 + 2] = 179; pink.data[i * 4 + 3] = 255; }
+    const pc = document.createElement("canvas");
+    pc.width = W; pc.height = H; pc.getContext("2d").putImageData(pink, 0, 0);
+    g.drawImage(pc, 0, 0);
+    if (state.whole) {
+      // the font's line laid over the photo's, the same height, from the same left
+      const run = f.layout(state.text), bb = run.bbox, s = (ly1 - ly0 - 2 * pad) / Math.max(1, bb.maxY - bb.minY);
+      g.fillStyle = "rgba(29,36,51,0.92)";
+      let x = 0;
+      run.glyphs.forEach((gl, i) => {
+        g.setTransform(s, 0, 0, -s, (lx0 + pad) - lx0 + (x - bb.minX) * s, (ly1 - pad) - ly0 + bb.minY * s);
+        g.beginPath(); gl.path.toFunction()(g); g.fill("nonzero");
+        x += run.positions[i].xAdvance;
+      });
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      return;
+    }
+    // the font's letters, each over its own letter of the photo (scaled by the line's cap height)
+    const letters = drawnLetters(font, at);
+    let sxy = 0, sxx = 0;
+    for (const p of state.photo) { const m = letters[p.ch]; if (m) { sxy += (p.y1 - p.y0) * m.h; sxx += m.h * m.h; } }
+    const capPx = sxx ? sxy / sxx : H * 0.7;
+    const H0 = f.glyphForCodePoint(72), cap = (H0 && H0.id && H0.path.bbox.maxY) || f.capHeight || f.unitsPerEm * 0.7;
+    const s = capPx / cap;
+    g.fillStyle = "rgba(29,36,51,0.92)";
+    for (const p of state.photo) {
+      const gl = f.glyphForCodePoint(p.ch.codePointAt(0)), m = letters[p.ch];
+      if (!gl || !gl.id || !m) continue;
+      const bb = gl.path.bbox;
+      // the letter's bottom on the photo letter's bottom, its left on the photo letter's left
+      const x = p.x0 - bb.minX * s, y = p.y1 + bb.minY * s;
+      g.setTransform(s, 0, 0, -s, x - lx0, y - ly0);
+      g.beginPath(); gl.path.toFunction()(g); g.fill("nonzero");
+    }
+    g.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  // ---- the picked font and the PDF -------------------------------------------------------------------------------
+
+  async function pick(r) {
+    state.pick = r;
+    const font = await fontOf(r.entry);
+    state.font = font;
+    state.foundAt = { ...(r.at || r.entry.at || {}) };
+    state.at = { ...state.foundAt };
+    $("pickName").textContent = r.entry.family;
+    $("pickScore").textContent = r.score.toFixed(0) + "% alike";
+    $("pickLink").href = "https://fonts.google.com/specimen/" + encodeURIComponent(r.entry.family).replace(/%20/g, "+");
+    $("make").value = $("words").value;
+    makeSliders();
+    show("s5");
+    preview();
+  }
+
+  const AXIS_NAMES = { wght: "Weight", wdth: "Width", opsz: "Optical size", slnt: "Slant", ital: "Italic", GRAD: "Grade",
+                       XOPQ: "Thick strokes", YOPQ: "Thin strokes", XTRA: "Counter width", YTUC: "Capitals' height",
+                       YTLC: "Small letters' height", YTAS: "Ascenders", YTDE: "Descenders", YTFI: "Figures' height",
+                       CASL: "Casual", CRSV: "Cursive", MONO: "Monospace", SOFT: "Softness", WONK: "Wonky" };
+
+  function makeSliders() {
+    const box = $("sliders"), axes = usableAxes(state.font);
+    box.innerHTML = "";
+    $("axesBox").classList.toggle("hide", !Object.keys(axes).length);
+    for (const t of Object.keys(axes)) {
+      const [lo, hi, de] = axes[t];
+      const v = state.at[t] ?? de;
+      const row = document.createElement("div");
+      row.className = "slider";
+      row.innerHTML = "<span></span><input type=range><span></span>";
+      row.children[0].textContent = AXIS_NAMES[t] || t;
+      const inp = row.children[1];
+      inp.min = lo; inp.max = hi; inp.step = (hi - lo) > 20 ? 1 : 0.1; inp.value = v;
+      row.children[2].textContent = Math.round(v * 10) / 10;
+      inp.addEventListener("input", () => {
+        state.at[t] = +inp.value;
+        row.children[2].textContent = Math.round(+inp.value * 10) / 10;
+        preview();
+      });
+      box.appendChild(row);
+    }
+  }
+
+  /** The letter height typed ("2 in", "50 mm", "2"), in points. */
+  function heightPt() {
+    const t = $("height").value.trim().toLowerCase(), v = parseFloat(t.replace(",", "."));
+    if (!(v > 0)) return 144;
+    if (/mm/.test(t)) return v / 25.4 * 72;
+    if (/cm/.test(t)) return v / 2.54 * 72;
+    if (/pt/.test(t)) return v;
+    return v * 72;
+  }
+
+  /** The words as outlines, each letter's overlapping pieces joined: [{d (SVG path in points, y down), ...}], and
+   *  the box round them (points). */
+  function outlines() {
+    const at = state.at, f = Object.keys(at).length ? state.font.getVariation(at) : state.font;
+    const text = $("make").value || " ";
+    const H0 = f.glyphForCodePoint(72), cap = (H0 && H0.id && H0.path.bbox.maxY) || f.capHeight || f.unitsPerEm * 0.7;
+    const s = heightPt() / cap, run = f.layout(text), extra = +$("spacing").value * f.unitsPerEm;
+    if (!window._paper) { window._paper = new paper.PaperScope(); window._paper.setup(new paper.Size(10, 10)); }
+    const P = window._paper;
+    let x = 0;
+    const out = [];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    run.glyphs.forEach((gl, i) => {
+      const pos = run.positions[i];
+      const svg = gl.path.toSVG();
+      if (svg) {
+        // the letter's pieces joined into one outline (holes kept): crossings resolved, then each part's direction
+        // set by the nonzero rule (a variable font's R is its bowl and its leg overlapping)
+        let item = new P.CompoundPath({ pathData: svg, fillRule: "nonzero", insert: false });
+        try { item = item.resolveCrossings(); item.reorient(true, true); } catch (e) { /* kept as it is */ }
+        item.transform(new P.Matrix(s, 0, 0, -s, (x + pos.xOffset) * s, 0));
+        const b = item.bounds;
+        if (b.width > 0) {
+          minX = Math.min(minX, b.left); maxX = Math.max(maxX, b.right); minY = Math.min(minY, b.top); maxY = Math.max(maxY, b.bottom);
+          out.push(item.pathData);
+        }
+      }
+      x += pos.xAdvance + extra;
+    });
+    if (!out.length) return { paths: [], box: { minX: 0, minY: 0, maxX: 72, maxY: 72 } };
+    return { paths: out, box: { minX, minY, maxX, maxY } };
+  }
+
+  function preview() {
+    const o = outlines(), b = o.box, c = $("pdfCanvas");
+    const wPt = b.maxX - b.minX, hPt = b.maxY - b.minY;
+    $("pdfSize").textContent = "The PDF (" + (wPt / 72).toFixed(1) + " x " + (hPt / 72).toFixed(1) + " in)";
+    $("pdfNote").textContent = "The words as outlines only, " + $("height").value + " high: nothing else on the page.";
+    const k = Math.min(1100 / Math.max(1, wPt), 360 / Math.max(1, hPt)), pad = 16;
+    c.width = Math.round(wPt * k + pad * 2); c.height = Math.round(hPt * k + pad * 2);
+    const g = c.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+    g.setTransform(k, 0, 0, k, pad - b.minX * k, pad - b.minY * k);
+    g.strokeStyle = "#111"; g.lineWidth = 1.2 / k;
+    for (const d of o.paths) g.stroke(new Path2D(d));
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    // how alike the photo is at these settings
+    if (state.pick && state.pick.entry.axes) {
+      const s = state.score(drawnLetters(state.font, state.at));
+      $("pickScore").textContent = s.toFixed(0) + "% alike";
+    }
+  }
+
+  async function makePdf() {
+    const o = outlines(), b = o.box, margin = 18;
+    const doc = await PDFLib.PDFDocument.create();
+    doc.setTitle($("make").value);
+    doc.setCreator("Sign Design and Cut - Font Match");
+    doc.setSubject(state.pick.entry.family + (Object.keys(state.at).length ? " (" + settingsText({ entry: state.pick.entry, at: state.at }) + ")" : ""));
+    const page = doc.addPage([b.maxX - b.minX + margin * 2, b.maxY - b.minY + margin * 2]);
+    // drawSvgPath's y goes down from its start, as the outlines' do
+    for (const d of o.paths) page.drawSvgPath(d, { x: margin - b.minX, y: page.getHeight() - margin + b.minY, color: PDFLib.rgb(0, 0, 0) });
+    const bytes = await doc.save();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    a.download = ($("make").value || "words").replace(/[^\w -]+/g, "").trim().slice(0, 60) + " - " + state.pick.entry.family + ".pdf";
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
+  // ---- wiring ----------------------------------------------------------------------------------------------------
+
+  $("signinBtn").addEventListener("click", signIn);
+  $("code").addEventListener("keydown", e => { if (e.key === "Enter") signIn(); });
+  $("chooseBtn").addEventListener("click", () => $("file").click());
+  $("cameraBtn").addEventListener("click", () => $("camera").click());
+  $("file").addEventListener("change", e => takeFile(e.target.files[0]));
+  $("camera").addEventListener("change", e => takeFile(e.target.files[0]));
+  const drop = $("drop");
+  drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); takeFile(e.dataTransfer.files[0]); });
+  $("angle").addEventListener("input", e => { state.angle = +e.target.value; $("angleNote").textContent = ""; angleText(); drawBox(); });
+  $("slantBtn").addEventListener("click", () => {
+    state.slant = !state.slant;
+    if (state.slant) state.quad = corners().map(v => v.slice()); else state.quad = null;
+    $("slantBtn").textContent = state.slant ? "Back to a plain box" : "Take out the slant (4 corners)";
+    drawBox();
+  });
+  $("readBtn").addEventListener("click", readLetters);
+  $("words").addEventListener("input", countLetters);
+  $("findBtn").addEventListener("click", findFonts);
+  $("kind").addEventListener("change", findFonts);
+  $("more").addEventListener("click", e => { e.preventDefault(); showResults(10); });
+  $("resetAxes").addEventListener("click", e => { e.preventDefault(); state.at = { ...state.foundAt }; makeSliders(); preview(); });
+  for (const id of ["make", "height", "spacing"]) $(id).addEventListener("input", preview);
+  $("pdfBtn").addEventListener("click", makePdf);
+  $("back1").addEventListener("click", () => show("s1"));
+  $("back2").addEventListener("click", () => { show("s2"); drawBox(); });
+  $("back3").addEventListener("click", () => show("s3"));
+  $("back4").addEventListener("click", () => show("s4"));
+  boxDrag();
+  // straighten by itself once the box has been moved onto the words (after the first drag)
+  $("boxCanvas").addEventListener("pointerup", () => {
+    if (state.slant || state.autoDone) return;
+    state.autoDone = true;
+    const a = findAngle();
+    if (a) { state.angle = a; $("angle").value = a; angleText(); $("angleNote").textContent = (a > 0 ? "+" : "") + a + "° (found by itself)"; drawBox(); }
+  });
+
+  // for the tests: the page's parts
+  window.FontMatchPage = { state, takeLine, readLetters, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf };
+
+  showSamples();
+  try { state.pass = sessionStorage.getItem("fm_pass"); } catch (_) { }
+  if (LOCAL || state.pass) startFonts(); else show("signin");
+})();

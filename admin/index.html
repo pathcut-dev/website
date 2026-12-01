@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="theme-color" content="#1f5fbf">
 <!--
-  Sign Design and Cut - licenses from the phone (docs/designs/LICENSES-ON-THE-PHONE-DESIGN.md in the code, plan part 21).
+  Sign Design and Cut - licenses from the phone (docs/designs/built/LICENSES-ON-THE-PHONE-DESIGN.md in the code, plan part 21).
   A private page for the owner: make a license, find a customer, resend the code, free a PC, change how long a license
   runs, turn a license off. Everything goes through the edge function sdc-admin, which has the secret key; this page
   holds only the function's address and the PUBLISHABLE key, which is meant to be public. Never put a secret key here.
@@ -445,17 +445,21 @@
       var l = document.createElement("label");
       l.className = "inline";
       var c = document.createElement("input");
-      c.type = "checkbox"; c.value = f.key; c.checked = true;
+      // a feature "All features" doesn't give (Design library, internal use) starts unticked
+      c.type = "checkbox"; c.value = f.key; c.checked = !f.onlyByName;
+      if (f.onlyByName) c.setAttribute("data-only-by-name", "1");
       l.appendChild(c);
       l.appendChild(document.createTextNode(f.name));
       box.appendChild(l);
     });
   }
 
-  // with All features ticked, a feature unticked is left out ("-key"); without it, only the ticked ones
+  // with All features ticked, a feature unticked is left out ("-key"); without it, only the ticked ones. A feature
+  // "All features" doesn't give (Design library) goes in by name when ticked, as License Admin does (Dialogs.cs)
   function pickedFeatures() {
     var all = $("nAll").checked, out = all ? ["*"] : [];
     Array.prototype.forEach.call($("nFeatures").querySelectorAll("input"), function (c) {
+      if (c.hasAttribute("data-only-by-name")) { if (c.checked) out.push(c.value); return; }
       if (all && !c.checked) out.push("-" + c.value);
       if (!all && c.checked) out.push(c.value);
     });
