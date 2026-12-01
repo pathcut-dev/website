@@ -256,6 +256,58 @@
     return { at, score: best };
   }
 
+  // ---- the lines of text in the whole photo (picked by a click instead of a drawn box) -------------------------
+
+  /**
+   * The lines of lettering in a photo, biggest first: [{x, y, w, h}] in the photo's pixels (g: its grays, w x h).
+   * Both dark and light lettering are looked for: pieces of ink of a letter's size and fullness, side by side, of
+   * about the same height and on about the same line, three or more together.
+   */
+  function findLines(g, w, h) {
+    const t = otsu(g), out = [];
+    for (const inkDark of [true, false]) {
+      const m = new Uint8Array(w * h);
+      for (let i = 0; i < m.length; i++) m[i] = (g[i] <= t) === inkDark ? 1 : 0;
+      const { list } = pieces(m, w, h);
+      const cand = list.filter(p => {
+        const pw = p.x1 - p.x0, ph = p.y1 - p.y0, fill = p.n / (pw * ph);
+        return ph > h * 0.012 && ph < h * 0.4 && pw < w * 0.4 && pw < ph * 4 && fill > 0.12 && fill < 0.95 && p.n > 20;
+      }).sort((a, b) => a.x0 - b.x0);
+      const used = new Array(cand.length).fill(false);
+      for (let i = 0; i < cand.length; i++) {
+        if (used[i]) continue;
+        const line = [cand[i]];
+        used[i] = true;
+        let last = cand[i];
+        for (let j = i + 1; j < cand.length; j++) {
+          if (used[j]) continue;
+          const q = cand[j], lh = Math.max(...line.map(p => p.y1 - p.y0)), qh = q.y1 - q.y0;
+          const lcy = (last.y0 + last.y1) / 2, qcy = (q.y0 + q.y1) / 2;
+          if (q.x0 - last.x1 > lh * 1.3) continue;                   // too far along
+          if (Math.abs(qcy - lcy) > lh * 0.45) continue;              // another line
+          if (qh < lh * 0.3 || qh > lh * 2.2) continue;               // not the same size
+          line.push(q); used[j] = true; last = q;
+        }
+        if (line.length < 3) continue;
+        const x0 = Math.min(...line.map(p => p.x0)), x1 = Math.max(...line.map(p => p.x1));
+        const y0 = Math.min(...line.map(p => p.y0)), y1 = Math.max(...line.map(p => p.y1));
+        const pad = (y1 - y0) * 0.18;
+        out.push({ x: x0 - pad, y: y0 - pad, w: x1 - x0 + pad * 2, h: y1 - y0 + pad * 2, n: line.length });
+      }
+    }
+    // the same line found twice (dark and light), or a line inside a bigger one: the one with more letters stays
+    out.sort((a, b) => b.n * b.h - a.n * a.h);
+    const keep = [];
+    for (const r of out) {
+      const over = keep.some(k => {
+        const ix = Math.max(0, Math.min(k.x + k.w, r.x + r.w) - Math.max(k.x, r.x)), iy = Math.max(0, Math.min(k.y + k.h, r.y + r.h) - Math.max(k.y, r.y));
+        return ix * iy > 0.4 * Math.min(k.w * k.h, r.w * r.h);
+      });
+      if (!over) keep.push(r);
+    }
+    return keep.slice(0, 8).map(r => ({ x: Math.max(0, r.x), y: Math.max(0, r.y), w: Math.min(w, r.w), h: Math.min(h, r.h) }));
+  }
+
   // ---- joined letters (script): the whole line -----------------------------------------------------------------
 
   const ROWS = 32;
@@ -334,6 +386,6 @@
     return Array.from(best.values()).sort((a, b) => b.score - a.score).slice(0, n || 10);
   }
 
-  root.FontMatch = { GRID, gray, otsu, inkMask, letters, shrink, pair, readFont, shapeOff, alike, rank, measureDrawn, closeIn, lineCells, fontLine, alikeLine, rankLine };
+  root.FontMatch = { GRID, gray, otsu, inkMask, letters, shrink, pair, readFont, shapeOff, alike, rank, measureDrawn, closeIn, lineCells, fontLine, alikeLine, rankLine, findLines };
   if (typeof module !== "undefined") module.exports = root.FontMatch;
 })(typeof window !== "undefined" ? window : globalThis);

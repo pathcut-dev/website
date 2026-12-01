@@ -123,6 +123,7 @@
       state.quad = null;
       $("angle").value = 0;
       angleText();
+      findTheLines();
       show("s2");
       if (then) then();
       drawBox();
@@ -160,6 +161,32 @@
 
   // ---- 2: the box ------------------------------------------------------------------------------------------------
 
+  /** The lines of lettering in the photo (found on a copy at most 900 pixels across), the box on the biggest. */
+  function findTheLines() {
+    const im = state.img, k = Math.min(1, 900 / Math.max(im.width, im.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+    c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+    const g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+    state.lines = FM.findLines(g, c.width, c.height).map(r => ({ x: r.x / k, y: r.y / k, w: r.w / k, h: r.h / k }));
+    $("linesNote").textContent = state.lines.length ? state.lines.length + (state.lines.length === 1 ? " line" : " lines") + " of lettering found." : "No lettering found by itself: drag the box round it.";
+    if (state.lines.length) pickLine(0);
+  }
+
+  /** A found line picked: the box round it, then straightened by itself. */
+  function pickLine(i) {
+    const r = state.lines[i];
+    state.slant = false; state.quad = null;
+    $("slantBtn").textContent = "Take out the slant (4 corners)";
+    state.angle = 0;
+    state.rect = { ...r };
+    const a = findAngle();
+    state.angle = a; $("angle").value = a; angleText();
+    $("angleNote").textContent = a ? (a > 0 ? "+" : "") + a + "\u00b0 (found by itself)" : "";
+    state.autoDone = true;
+    drawBox();
+  }
+
   /** The box's four corners in the photo (top left, top right, bottom right, bottom left). */
   function corners() {
     if (state.slant && state.quad) return state.quad;
@@ -175,6 +202,12 @@
     state.view = scale;
     const g = c.getContext("2d");
     g.drawImage(im, 0, 0, c.width, c.height);
+    (state.lines || []).forEach((r, i) => {
+      g.strokeStyle = "#2ecc71"; g.lineWidth = 2; g.setLineDash([4, 4]);
+      g.strokeRect(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
+      g.setLineDash([]); g.fillStyle = "#2ecc71"; g.font = "bold 14px system-ui";
+      g.fillRect(r.x * scale, r.y * scale - 18, 20, 18); g.fillStyle = "#fff"; g.fillText(String(i + 1), r.x * scale + 5, r.y * scale - 4);
+    });
     const q = corners().map(([x, y]) => [x * scale, y * scale]);
     g.fillStyle = "#2f8cff22"; g.strokeStyle = "#2f8cff"; g.lineWidth = 2; g.setLineDash([7, 5]);
     g.beginPath(); q.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.fill(); g.stroke();
@@ -194,6 +227,11 @@
     c.addEventListener("pointerdown", e => {
       const r = c.getBoundingClientRect(), p = at(e), q = corners(), near = 22 * (c.width / (r.width || c.width)) / state.view;
       const i = q.findIndex(([x, y]) => Math.hypot(x - p[0], y - p[1]) < near * 1.5);
+      if (i < 0 && state.lines) {
+        const inBox = (() => { const qq = corners(); let ins = false; for (let a = 0, b = 3; a < 4; b = a++) { const [xa, ya] = qq[a], [xb, yb] = qq[b]; if ((ya > p[1]) !== (yb > p[1]) && p[0] < (xb - xa) * (p[1] - ya) / (yb - ya) + xa) ins = !ins; } return ins; })();
+        const li = state.lines.findIndex(r => p[0] >= r.x && p[0] <= r.x + r.w && p[1] >= r.y && p[1] <= r.y + r.h);
+        if (li >= 0 && !inBox) { pickLine(li); return; }
+      }
       if (i >= 0) drag = { corner: i, from: p };
       else drag = { move: true, from: p, rect: { ...state.rect }, quad: state.quad && state.quad.map(v => v.slice()) };
       c.setPointerCapture(e.pointerId);
@@ -282,6 +320,8 @@
   }
 
   async function readLetters() {
+    state.picked = null;
+    $("letterEdit").classList.add("hide");
     state.line = takeLine();
     const c = state.line, g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
     state.mask = FM.inkMask(g, c.width, c.height);
@@ -311,6 +351,30 @@
     countLetters();
   }
 
+  /** A letter's box clicked: its letter can be changed, or the piece left out (a speck, a line, a mark). */
+  function letterAt(e) {
+    const c = $("lineCanvas"), r = c.getBoundingClientRect(), k = c.width / r.width;
+    const x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k;
+    const i = state.found.findIndex(f => x >= f.x0 - 2 && x <= f.x1 + 2 && y >= f.y0 - 2 && y <= f.y1 + 2);
+    state.picked = i >= 0 ? i : null;
+    $("letterEdit").classList.toggle("hide", i < 0);
+    if (i < 0) { countLetters(); return; }
+    const chars = Array.from($("words").value.replace(/\s+/g, ""));
+    $("letterNo").textContent = "Letter " + (i + 1) + ":";
+    $("letterCh").value = chars[i] || "";
+    $("letterCh").focus(); $("letterCh").select();
+    countLetters();
+  }
+
+  /** The words with the letter at i (spaces not counted) set to ch. */
+  function setLetter(i, ch) {
+    const w = Array.from($("words").value);
+    let n = -1;
+    for (let k = 0; k < w.length; k++) if (!/\s/.test(w[k]) && ++n === i) { w[k] = ch; break; }
+    if (n < i) w.push(ch);
+    $("words").value = w.join("");
+  }
+
   function drawLine(unsure) {
     const src = state.line, c = $("lineCanvas");
     c.width = src.width; c.height = src.height;
@@ -318,7 +382,7 @@
     g.drawImage(src, 0, 0);
     g.lineWidth = Math.max(2, src.height / 90);
     state.found.forEach((f, i) => {
-      g.strokeStyle = unsure.includes(i) ? "#ff5a5a" : "#3ca0ff";
+      g.strokeStyle = i === state.picked ? "#ffd23f" : unsure.includes(i) ? "#ff5a5a" : "#3ca0ff";
       g.strokeRect(f.x0 - 1, f.y0 - 1, f.x1 - f.x0 + 2, f.y1 - f.y0 + 2);
     });
   }
@@ -474,10 +538,27 @@
     $("more").classList.toggle("hide", n >= state.results.length);
   }
 
-  /** The font's words drawn over the photo's ink (pink), at the photo's letter height and baseline. */
+  /** The font's words drawn over the photo's ink (pink), at the photo's letter height and baseline; or the visitor's
+   *  own words in the font (Show: In my own words). */
   async function drawOver(c, r) {
     const font = await fontOf(r.entry), at = r.at || r.entry.at || {};
     const f = Object.keys(at).length ? font.getVariation(at) : font;
+    const own = document.querySelector('input[name=showWords]:checked').value === "own" && $("ownWords").value.trim();
+    if (own) {
+      const run = f.layout($("ownWords").value.trim()), bb = run.bbox, H = 120, s = (H * 0.8) / Math.max(1, bb.maxY - bb.minY);
+      c.height = H; c.width = Math.max(40, Math.round((bb.maxX - bb.minX) * s + H * 0.2));
+      c.style.flex = "none"; c.style.height = "60px"; c.style.width = Math.round(60 * c.width / c.height) + "px"; c.style.maxWidth = "100%";
+      const g = c.getContext("2d");
+      g.fillStyle = "#1d2433";
+      let x = 0;
+      run.glyphs.forEach((gl, i) => {
+        g.setTransform(s, 0, 0, -s, H * 0.1 + (x - bb.minX) * s, H * 0.9 + bb.minY * s);
+        g.beginPath(); gl.path.toFunction()(g); g.fill("nonzero");
+        x += run.positions[i].xAdvance;
+      });
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      return;
+    }
     const line = state.line, mask = state.mask, W = line.width, H = line.height;
     // only the part with the letters (and a little round it)
     const pad = Math.round(H * 0.05);
@@ -668,11 +749,53 @@
     $("slantBtn").textContent = state.slant ? "Back to a plain box" : "Take out the slant (4 corners)";
     drawBox();
   });
+  $("rotateBtn").addEventListener("click", () => {
+    const im = state.img, c = document.createElement("canvas");
+    c.width = im.height; c.height = im.width;
+    const g = c.getContext("2d");
+    g.translate(c.width, 0); g.rotate(Math.PI / 2); g.drawImage(im, 0, 0);
+    state.img = c;
+    state.rect = { x: c.width * 0.1, y: c.height * 0.35, w: c.width * 0.8, h: c.height * 0.3 };
+    state.angle = 0; $("angle").value = 0; angleText();
+    findTheLines();
+    drawBox();
+  });
   $("readBtn").addEventListener("click", readLetters);
   $("words").addEventListener("input", countLetters);
+  $("lineCanvas").addEventListener("click", letterAt);
+  $("letterCh").addEventListener("input", () => {
+    if (state.picked == null || !$("letterCh").value) return;
+    setLetter(state.picked, $("letterCh").value);
+    countLetters();
+  });
+  $("letterOut").addEventListener("click", () => {
+    if (state.picked == null) return;
+    const i = state.picked;
+    state.found.splice(i, 1);
+    // its letter goes from the words too when the words had one for every piece
+    const chars = Array.from($("words").value.replace(/\s+/g, ""));
+    if (chars.length === state.found.length + 1) {
+      const w = Array.from($("words").value); let n = -1;
+      for (let k = 0; k < w.length; k++) if (!/\s/.test(w[k]) && ++n === i) { w.splice(k, 1); break; }
+      $("words").value = w.join("");
+    }
+    state.conf.splice(i, 1);
+    state.picked = null;
+    $("letterEdit").classList.add("hide");
+    countLetters();
+  });
   $("findBtn").addEventListener("click", findFonts);
   $("kind").addEventListener("change", findFonts);
   $("more").addEventListener("click", e => { e.preventDefault(); showResults(10); });
+  let ownTimer = null;
+  for (const r of document.querySelectorAll("input[name=showWords]")) r.addEventListener("change", () => {
+    const own = r.value === "own" && r.checked;
+    $("ownWords").classList.toggle("hide", !own);
+    if (own && !$("ownWords").value) $("ownWords").value = $("words").value;
+    if (own) $("ownWords").focus();
+    showResults(document.querySelectorAll(".res").length || 7);
+  });
+  $("ownWords").addEventListener("input", () => { clearTimeout(ownTimer); ownTimer = setTimeout(() => showResults(document.querySelectorAll(".res").length || 7), 300); });
   $("resetAxes").addEventListener("click", e => { e.preventDefault(); state.at = { ...state.foundAt }; makeSliders(); preview(); });
   for (const id of ["make", "height", "spacing"]) $(id).addEventListener("input", preview);
   $("pdfBtn").addEventListener("click", makePdf);

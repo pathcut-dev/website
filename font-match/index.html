@@ -94,9 +94,11 @@ a{color:var(--blue)}
     <div class="row">
       <div style="flex:3;min-width:300px"><canvas id="boxCanvas"></canvas></div>
       <div class="side">
-        <h2>Box the words</h2><p class="sub">Drag the box round one line of lettering: its corners to size it, inside it to move it.</p>
+        <h2>Box the words</h2><p class="sub">The lines of lettering found are marked in green: click one to match it. Or drag the box round a line yourself (its corners to size it, inside it to move it).</p>
+        <div id="linesNote" style="font-size:13px;color:#2e7d4f;margin:-6px 0 12px"></div>
         <div class="slider"><span>Straighten</span><input type="range" id="angle" min="-30" max="30" step="0.5" value="0"><span id="angleTxt">0&deg;</span></div>
         <div style="font-size:13px;color:#6b7486;margin:2px 0 16px" id="angleNote"></div>
+        <button class="g" id="rotateBtn" style="width:100%;margin-bottom:10px">Turn the photo a quarter &#8635;</button>
         <button class="g" id="slantBtn" style="width:100%">Take out the slant (4 corners)</button>
         <div style="font-size:13px;color:#6b7486;margin:8px 0 22px">For a sign photographed from the side: drag each corner of the box onto the corner of the lettering.</div>
         <button id="readBtn" style="width:100%">Next: read the letters</button>
@@ -108,7 +110,12 @@ a{color:var(--blue)}
   <!-- 3 check the letters -->
   <section id="s3" class="hide">
     <h2>Check the letters</h2><p class="sub">The page read these words. Each letter it found has a box (red: a letter it isn't sure of); fix any letter read wrong.</p>
-    <canvas id="lineCanvas"></canvas>
+    <canvas id="lineCanvas" style="cursor:pointer"></canvas>
+    <div id="letterEdit" class="hide" style="display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap;font-size:14px">
+      <span id="letterNo"></span><input id="letterCh" maxlength="1" style="width:56px;text-align:center;font-size:20px">
+      <button class="g" id="letterOut">Leave this piece out</button><span style="color:#6b7486">(a speck, a line or a mark that isn't a letter)</span>
+    </div>
+    <div style="font-size:13px;color:#6b7486;margin-top:6px">Click a letter's box to change the letter, or to leave out a piece that isn't one.</div>
     <div class="busy" id="readBusy"></div>
     <div style="display:flex;align-items:center;gap:14px;margin-top:16px;flex-wrap:wrap">
       <label for="words" style="margin:0">Words:</label>
@@ -126,6 +133,10 @@ a{color:var(--blue)}
       <div style="width:270px">
         <div style="font-size:13px;color:#6b7486;margin-bottom:5px">Your photo</div>
         <canvas id="photoSmall" style="width:100%;border-radius:4px;background:#141414"></canvas>
+        <div style="font-size:13px;color:#6b7486;margin:16px 0 5px">Show</div>
+        <label style="font-size:14px"><input type="radio" name="showWords" value="photo" checked style="width:auto"> Over the photo's words</label>
+        <label style="font-size:14px"><input type="radio" name="showWords" value="own" style="width:auto"> In my own words</label>
+        <input id="ownWords" placeholder="Type your words" class="hide" style="width:100%;margin-top:4px">
         <div style="font-size:13px;color:#6b7486;margin:16px 0 5px">Only</div>
         <select id="kind" style="width:100%"><option value="">All kinds of font</option><option value="sans-serif">Sans serif</option><option value="serif">Serif</option>
           <option value="display">Display</option><option value="handwriting">Script and handwriting</option><option value="monospace">One width (typewriter)</option></select>
