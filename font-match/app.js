@@ -676,6 +676,9 @@
     if (!jobs.length) return;
     jobs.forEach(prepare);
     state.reached = 4;
+    // this photo's line shown at once, not the last photo's until the match is made (owner, 1 Dec)
+    $("photoSide").classList.toggle("hide", jobs.length > 1);
+    if (jobs.length === 1) drawSmall(jobs[0]);
     show("s4");
     $("list").innerHTML = "";
     const fonts = (state.families || 0).toLocaleString();
@@ -737,7 +740,9 @@
       state.fonts.set(entry.url, fetch(entry.url).then(r => r.arrayBuffer()).then(async b => {
         let u8 = new Uint8Array(b);
         if (u8[0] === 0x77 && u8[1] === 0x4F && u8[2] === 0x46 && u8[3] === 0x32) u8 = new Uint8Array(await woff2Decompress(u8));
-        return fontkit.create(u8);
+        const font = fontkit.create(u8);
+        font._ttf = u8;      // the TrueType bytes, for Download the font
+        return font;
       }));
     }
     return state.fonts.get(entry.url);
@@ -1062,7 +1067,7 @@
     const o = outlines(), b = o.box, c = $("pdfCanvas");
     const wPt = b.maxX - b.minX, hPt = b.maxY - b.minY;
     $("pdfSize").textContent = "The PDF (" + (wPt / 72).toFixed(1) + " x " + (hPt / 72).toFixed(1) + " in)";
-    $("pdfNote").textContent = "The words as outlines only, " + $("height").value + " high: nothing else on the page.";
+    $("pdfNote").textContent = "The words as outlines, " + $("height").value + " high" + ($("pdfPhoto").checked ? ", and the photo below them (a picture: a cutter's program leaves it)." : ": nothing else on the page.");
     const k = Math.min(1100 / Math.max(1, wPt), 360 / Math.max(1, hPt)), pad = 16;
     c.width = Math.round(wPt * k + pad * 2); c.height = Math.round(hPt * k + pad * 2);
     const g = c.getContext("2d");
@@ -1078,15 +1083,40 @@
     }
   }
 
+  /** The picked font as a .ttf to install (owner, 1 Dec: "allow you to download the font"): the file the page
+   *  compared with, its Latin letters (a variable font keeps all its settings: pick the weight in the program). */
+  function downloadFont() {
+    const f = state.font, name = state.pick.entry.family;
+    if (!f || !f._ttf) return;
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([f._ttf], { type: "font/ttf" }));
+    a.download = name.replace(/[^\w -]+/g, "").trim() + ".ttf";
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
   async function makePdf() {
     const o = outlines(), b = o.box, margin = 18;
     const doc = await PDFLib.PDFDocument.create();
     doc.setTitle($("make").value);
     doc.setCreator("Sign Design and Cut - Font Match");
     doc.setSubject(state.pick.entry.family + (Object.keys(state.at).length ? " (" + settingsText({ entry: state.pick.entry, at: state.at }) + ")" : ""));
-    const page = doc.addPage([b.maxX - b.minX + margin * 2, b.maxY - b.minY + margin * 2]);
+    const wPt = b.maxX - b.minX, hPt = b.maxY - b.minY;
+    // the photo below the words, as wide as they are (owner, 1 Dec: "should include the original bitmap below"), a
+    // picture only: a cutter's program cuts the outlines and leaves it
+    let photo = null, phW = 0, phH = 0;
+    if ($("pdfPhoto").checked && state.orig) {
+      const src = state.orig, k = Math.min(1, 1600 / Math.max(src.width, src.height)), c = document.createElement("canvas");
+      c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+      c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+      const jpg = await new Promise(r => c.toBlob(r, "image/jpeg", 0.85));
+      photo = await doc.embedJpg(new Uint8Array(await jpg.arrayBuffer()));
+      phW = Math.max(wPt, 144); phH = phW * c.height / c.width;
+    }
+    const gap = photo ? Math.max(18, hPt * 0.3) : 0, pageW = Math.max(wPt, phW) + margin * 2;
+    const page = doc.addPage([pageW, hPt + gap + phH + margin * 2]);
     // drawSvgPath's y goes down from its start, as the outlines' do
     for (const d of o.paths) page.drawSvgPath(d, { x: margin - b.minX, y: page.getHeight() - margin + b.minY, color: PDFLib.rgb(0, 0, 0) });
+    if (photo) page.drawImage(photo, { x: margin, y: margin, width: phW, height: phH });
     const bytes = await doc.save();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
@@ -1169,6 +1199,8 @@
   $("resetAxes").addEventListener("click", e => { e.preventDefault(); state.at = { ...state.foundAt }; makeSliders(); preview(); });
   for (const id of ["make", "height", "spacing"]) $(id).addEventListener("input", preview);
   $("pdfBtn").addEventListener("click", makePdf);
+  $("fontBtn").addEventListener("click", downloadFont);
+  $("pdfPhoto").addEventListener("change", preview);
   $("back1").addEventListener("click", () => show("s1"));
   $("back2").addEventListener("click", () => { show("s2"); drawBox(); });
   $("back3").addEventListener("click", () => { show("s3"); showJob(state.cur); });
