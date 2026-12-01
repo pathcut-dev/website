@@ -562,10 +562,12 @@
     countLetters();
   }
 
-  /** Is a line ready to match: a letter for every piece, or joined letters (script, fewer pieces than letters). */
+  /** Is a line ready to match: a letter for every piece; else (joined letters, a piece more or less) the whole line
+   *  is compared, so Find the fonts is never shut off while there are words and ink (owner, 1 Dec: "Why is font find
+   *  button not clickable now?"). */
   function readyOf(j) {
     const want = (j.words || "").replace(/\s+/g, "").length, n = j.found.length;
-    return { ok: want === n && n > 0, joined: n > 0 && n < want, want, n };
+    return { ok: want === n && n > 0, joined: n > 0 && want > 0 && n !== want, script: n > 0 && n < want, want, n };
   }
 
   /** The lines' buttons over the letters (only when there are two or more). */
@@ -633,10 +635,12 @@
     const unsure = [];
     j.conf.forEach((cf, i) => { if (cf < 60 && i < j.found.length) unsure.push(i); });
     drawLine(unsure);
-    const { ok, joined, want, n } = readyOf(j);
+    const { ok, joined, script, want, n } = readyOf(j);
     $("count").innerHTML = ok ? '<span class="good">&#10003; ' + n + " letters found</span>"
-      : joined ? '<span class="good">&#10003; joined letters (script): the whole line is compared</span>'
-      : '<span class="warn">' + n + " letters found in the photo, " + want + " in the words: fix the words, or box the line again</span>";
+      : script ? '<span class="good">&#10003; joined letters (script): the whole line is compared</span>'
+      : joined ? '<span class="warn">' + n + " pieces in the photo, " + want + " letters in the words: the whole line is compared (rougher). " +
+                 "Leave out a piece that isn't a letter, or fix the words, for a letter-by-letter match.</span>"
+      : '<span class="warn">No letters yet: type the words, or box the line again</span>';
     const ready = state.jobs.filter(x => { const r = readyOf(x); return r.ok || r.joined; }).length;
     $("findBtn").disabled = !ready;
     $("findBtn").textContent = state.jobs.length > 1 ? "Find the fonts (" + ready + " of " + state.jobs.length + " lines)" : "Find the fonts";
