@@ -147,7 +147,7 @@
       state.jobs = []; state.cur = 0; state.reached = 1;
       const w = c.width, h = c.height;
       state.angle = 0; state.slant = false;
-      state.rect = { x: w * 0.1, y: h * 0.35, w: w * 0.8, h: h * 0.3 };
+      state.rect = { x: w * 0.02, y: h * 0.02, w: w * 0.96, h: h * 0.96 };     // round it all until a line is found
       state.quad = null;
       $("angle").value = 0;
       angleText();
@@ -357,8 +357,21 @@
     return { rect: { ...state.rect }, angle: state.angle, slant: state.slant, quad: state.quad && state.quad.map(v => v.slice()) };
   }
 
-  /** Next: the boxed line. */
-  function readBoxed() { readJobs([jobOfBox()]); }
+  /** Next: the boxed line; a box round two or more lines is split into them, each matched by itself. */
+  function readBoxed() {
+    const box = jobOfBox(), c = takeLine(box);
+    const g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+    const bands = box.slant ? [] : FM.linesInBox(FM.inkMask(g, c.width, c.height), c.width, c.height);
+    if (!bands.length) { readJobs([box]); return; }
+    // each line its own box: the same width and turn, its rows of the box (and a little round them)
+    const r = box.rect, k = r.h / c.height, a = box.angle * Math.PI / 180, cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    readJobs(bands.map(b => {
+      const pad = (b.y1 - b.y0) * 0.15, y0 = Math.max(0, b.y0 - pad), y1 = Math.min(c.height, b.y1 + pad);
+      const dy = ((y0 + y1) / 2 - c.height / 2) * k, hh = (y1 - y0) * k;
+      const ncx = cx - dy * Math.sin(a), ncy = cy + dy * Math.cos(a);
+      return { rect: { x: ncx - r.w / 2, y: ncy - hh / 2, w: r.w, h: hh }, angle: box.angle, slant: false, quad: null };
+    }));
+  }
 
   /** Every line found, at once, each straightened by itself. */
   function readAll() {
@@ -407,7 +420,9 @@
     const one = async (raw, px) => {
       try {
         const r = await w.recognize(forReader(j, raw, px));
-        const text = (r.data.text || "").replace(/\s+/g, " ").trim(), conf = (r.data.symbols || []).map(s => s.confidence);
+        // only letters, figures and a few marks: what the reader makes of a frame or a scratch (~ | _) goes
+        const syms = (r.data.symbols || []).filter(s => /^[A-Za-z0-9&.,'!?-]$/.test(s.text));
+        const text = (r.data.text || "").replace(/[^A-Za-z0-9&.,'!?\-\s]/g, "").replace(/\s+/g, " ").trim(), conf = syms.map(s => s.confidence);
         const n = text.replace(/\s+/g, "").length, mean = conf.length ? conf.reduce((a, b) => a + b, 0) / conf.length : 0;
         return { text, conf, fits: n === want && n > 0, mean };
       } catch (_) { return { text: "", conf: [], fits: false, mean: 0 }; }

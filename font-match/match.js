@@ -66,8 +66,12 @@
     for (let x = 0; x < w; x++) { edge(x, 0); edge(x, h - 1); }
     for (let y = 1; y < h - 1; y++) { edge(0, y); edge(w - 1, y); }
     const inkDark = dark < n / 2;     // a light edge: the letters are the dark ones
-    const m = new Uint8Array(w * h);
-    for (let i = 0; i < m.length; i++) m[i] = (g[i] <= t) === inkDark ? 1 : 0;
+    const make = (tt, dk) => { const m = new Uint8Array(w * h); for (let i = 0; i < m.length; i++) m[i] = (g[i] <= tt) === dk ? 1 : 0; return m; };
+    // when the box takes in a dark frame the edge says the wrong side is ink: the letters are seldom most of the box,
+    // so ink over 60% of it is the other side
+    let m = make(t, inkDark), ink = 0;
+    for (let i = 0; i < m.length; i++) ink += m[i];
+    if (ink > m.length * 0.6) m = make(t, !inkDark);
     return m;
   }
 
@@ -108,6 +112,29 @@
     const big = tall.length ? tall[Math.min(tall.length - 1, Math.floor(tall.length * 0.25))] : h;
     let keep = list.filter(p => p.n > 12 && (p.y1 - p.y0) > big * 0.08 &&
       !(p.x1 - p.x0 > w * 0.9 || (p.y1 - p.y0 > h * 0.96 && p.x1 - p.x0 > (p.y1 - p.y0) * 2)));
+    // the letters' height: the middle of the tall pieces' (specks and scratches don't count)
+    const maxH = Math.max(0, ...keep.map(p => p.y1 - p.y0));
+    const tallH = keep.map(p => p.y1 - p.y0).filter(x => x >= maxH * 0.4).sort((a, b) => a - b);
+    const L = tallH.length ? tallH[tallH.length >> 1] : maxH;
+    keep = keep.filter(p => {
+      const pw = p.x1 - p.x0, ph = p.y1 - p.y0, edge = p.y0 <= 1 || p.y1 >= h - 1 || p.x0 <= 1 || p.x1 >= w - 1;
+      if (pw > ph * 3 && ph < L * 0.5 && pw > L) return false;            // a strip of a frame, a rule under the words
+      if (edge && ph < L * 0.6 && pw > L * 1.2) return false;             // a frame's edge caught by the box
+      if (edge && ph > L * 1.3) return false;                             // a frame's side
+      if (pw < L * 0.1 && ph < L * 0.1) return false;                     // a speck
+      if (pw < L * 0.06 && ph > L * 0.5) return false;                    // a hairline: the inside edge of a frame
+      if (pw < L * 0.06 && ph < L * 0.3) return false;                    // a sliver (a full stop or comma is wider)
+      return true;
+    });
+    // a piece inside a bigger one's box (a speck in a letter on a worn sign): part of that letter
+    keep.sort((a, b) => (b.y1 - b.y0) * (b.x1 - b.x0) - (a.y1 - a.y0) * (a.x1 - a.x0));
+    const inside = [];
+    for (const p of keep) {
+      const q = (p.y1 - p.y0) < L * 0.3 && (p.x1 - p.x0) < L * 0.3 &&
+        inside.find(q => p.x0 >= q.x0 && p.x1 <= q.x1 && p.y0 >= q.y0 && p.y1 <= q.y1 && (q.y1 - q.y0) >= L * 0.4);
+      if (q) { q.ids = q.ids.concat(p.ids); q.n += p.n; } else inside.push({ ...p, ids: p.ids.slice() });
+    }
+    keep = inside;
     keep.sort((a, b) => a.x0 - b.x0);
     // a small piece over or under a bigger one (i, j, accents, the dot of ! ?): joined to it (the small ones found
     // first, then each joined to the big one it overlaps most, whichever comes first from the left)
@@ -299,7 +326,8 @@
       const { list } = pieces(m, w, h);
       const cand = list.filter(p => {
         const pw = p.x1 - p.x0, ph = p.y1 - p.y0, fill = p.n / (pw * ph);
-        return ph > h * 0.012 && ph < h * 0.4 && pw < w * 0.4 && pw < ph * 4 && fill > 0.12 && fill < 0.95 && p.n > 20;
+        // letters as tall as most of the photo too (a word filling the picture: the owner's "alamy")
+        return ph > h * 0.012 && ph < h * 0.95 && pw < w * 0.6 && pw < ph * 4 && fill > 0.12 && fill < 0.95 && p.n > 20;
       }).sort((a, b) => a.x0 - b.x0);
       const used = new Array(cand.length).fill(false);
       for (let i = 0; i < cand.length; i++) {
@@ -334,6 +362,32 @@
       if (!over) keep.push(r);
     }
     return keep.slice(0, 8).map(r => ({ x: Math.max(0, r.x), y: Math.max(0, r.y), w: Math.min(w, r.w), h: Math.min(h, r.h) }));
+  }
+
+  /**
+   * The lines of lettering in one box (m: its ink, w x h), top to bottom: [{y0, y1}] in its pixels, when there are
+   * two or more (a box drawn round two lines: the owner's "BURGER KING" and "LG Life's Good"); else []. Rows with
+   * ink, split where a band of rows has none; a band too thin for letters (a rule, specks) left out.
+   */
+  function linesInBox(m, w, h) {
+    const rows = new Float64Array(h);
+    for (let y = 0; y < h; y++) { let n = 0; for (let x = 0; x < w; x++) n += m[y * w + x]; rows[y] = n; }
+    const bands = [];
+    let y0 = -1;
+    for (let y = 0; y <= h; y++) {
+      const on = y < h && rows[y] > w * 0.002;
+      if (on && y0 < 0) y0 = y;
+      if (!on && y0 >= 0) { bands.push({ y0, y1: y }); y0 = -1; }
+    }
+    // bands a few rows apart are one line (a dot, an accent, a gap in a worn letter)
+    const joined = [];
+    for (const b of bands) {
+      const last = joined[joined.length - 1];
+      if (last && b.y0 - last.y1 < h * 0.03) last.y1 = b.y1; else joined.push({ ...b });
+    }
+    const tall = Math.max(0, ...joined.map(b => b.y1 - b.y0));
+    const lines = joined.filter(b => b.y1 - b.y0 >= tall * 0.25);
+    return lines.length >= 2 ? lines : [];
   }
 
   // ---- joined letters (script): the whole line -----------------------------------------------------------------
@@ -481,6 +535,6 @@
   }
 
   root.FontMatch = { GRID, gray, median3, otsu, inkMask, letters, shrink, pair, readFont, shapeOff, alike, rank, measureDrawn, closeIn, lineCells, fontLine, alikeLine, rankLine, findLines,
-                     inkBox, maskCells, alikeCells };
+                     inkBox, maskCells, alikeCells, linesInBox };
   if (typeof module !== "undefined") module.exports = root.FontMatch;
 })(typeof window !== "undefined" ? window : globalThis);
