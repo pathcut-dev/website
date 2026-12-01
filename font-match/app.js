@@ -8,8 +8,13 @@
   // ?data=folder (a test run on a PC: the fonts file from that folder, no sign-in; on the website there is none)
   const LOCAL = new URLSearchParams(location.search).get("data");
 
-  const state = { img: null, quad: null, angle: 0, slant: false, line: null, found: [], conf: [], catalog: null, bins: {},
-                  binsUrl: {}, results: [], fonts: new Map(), pick: null, at: {}, foundAt: {} };
+  // the box being drawn (rect, angle, slant, quad) and the lines being matched (jobs: one for the boxed line, or one
+  // for each line found when every line is matched at once; owner, 1 Dec: "scan both blocks of text at the same
+  // time, and have two lists of matches"). A job: {rect, angle, slant, quad, line, mask, found, conf, words, photo,
+  // whole, photoLine, chars, score, results, shown}.
+  const state = { img: null, quad: null, angle: 0, slant: false, catalog: null, bins: {}, binsUrl: {}, jobs: [], cur: 0,
+                  fonts: new Map(), pick: null, at: {}, foundAt: {}, reached: 1 };
+  const J = () => state.jobs[state.cur];
 
   // ---- steps -----------------------------------------------------------------------------------------------------
 
@@ -17,13 +22,34 @@
     for (const s of ["signin", "s1", "s2", "s3", "s4", "s5"]) $(s).classList.toggle("hide", s !== id);
     const n = { s1: 1, s2: 2, s3: 3, s4: 4, s5: 4 }[id] || 0;
     $("steps").classList.toggle("hide", id === "signin");
+    if (n) state.reached = Math.max(n, id === "s1" ? 1 : state.reached);
     for (const el of document.querySelectorAll(".st")) {
       const k = +el.dataset.step;
       el.classList.toggle("on", k === n);
       el.classList.toggle("done", k < n);
+      // a step already reached can be clicked to go back to it (owner, 1 Dec)
+      el.classList.toggle("go", k !== n && k <= state.reached);
       el.querySelector("b").innerHTML = k < n ? "&#10003;" : k;
     }
+    $("again").classList.toggle("hide", id === "signin" || id === "s1");
     window.scrollTo(0, 0);
+  }
+
+  /** A step at the top clicked: back (or on) to a step already reached. */
+  function goStep(k) {
+    if (k > state.reached || $("signin").classList.contains("hide") === false) return;
+    if (k === 1) show("s1");
+    else if (k === 2 && state.img) { show("s2"); drawBox(); }
+    else if (k === 3 && state.jobs.length) { show("s3"); showJob(state.cur); }
+    else if (k === 4 && state.jobs.some(j => j.results)) show("s4");
+  }
+
+  /** Start again (owner, 1 Dec: "You have to click the back button three times"): back to step 1, the photo gone. */
+  function startAgain() {
+    if (!$("signin").classList.contains("hide")) return;
+    state.img = null; state.jobs = []; state.cur = 0; state.pick = null; state.reached = 1;
+    $("list").innerHTML = "";
+    show("s1");
   }
 
   // ---- signing in and the fonts file -----------------------------------------------------------------------------
@@ -41,7 +67,7 @@
     $("signinMsg").textContent = "";
     $("signinBtn").disabled = true;
     try {
-      const r = await call("signin", { email: $("email").value, code: $("code").value });
+      const r = await call("fm_signin", { password: $("password").value });
       if (!r.ok) { $("signinMsg").textContent = r.message || "Not signed in."; return; }
       try { sessionStorage.setItem("fm_pass", r.pass); } catch (_) { /* private window: signed in for this page only */ }
       state.pass = r.pass;
@@ -61,7 +87,7 @@
       if (!r.ok) {
         try { sessionStorage.removeItem("fm_pass"); } catch (_) { }
         show("signin");
-        $("signinMsg").textContent = r.message || "Please sign in again.";
+        $("signinMsg").textContent = r.message || "Please type a new code from your authenticator app.";
         return;
       }
       state.catalogUrl = r.catalog;
@@ -72,6 +98,7 @@
     state.catalog = await (await fetch(state.catalogUrl)).json();
     const families = new Set(state.catalog.fonts.map(f => f.family)).size;
     $("fontsBusy").textContent = families.toLocaleString() + " Google fonts ready.";
+    state.families = families;
     $("fromN").textContent = "from " + families.toLocaleString() + " Google fonts, best first";
     // the fonts file's parts, in the background (kept by the browser after the first visit)
     for (const k of Object.keys(state.binsUrl)) loadBin(k);
@@ -117,6 +144,7 @@
       c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
       URL.revokeObjectURL(url);
       state.img = c;
+      state.jobs = []; state.cur = 0; state.reached = 1;
       const w = c.width, h = c.height;
       state.angle = 0; state.slant = false;
       state.rect = { x: w * 0.1, y: h * 0.35, w: w * 0.8, h: h * 0.3 };
@@ -170,7 +198,11 @@
     const g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
     state.lines = FM.findLines(g, c.width, c.height).map(r => ({ x: r.x / k, y: r.y / k, w: r.w / k, h: r.h / k }));
     $("linesNote").textContent = state.lines.length ? state.lines.length + (state.lines.length === 1 ? " line" : " lines") + " of lettering found." : "No lettering found by itself: drag the box round it.";
-    if (state.lines.length) pickLine(0);
+    const n = state.lines.length;
+    $("readAllBtn").classList.toggle("hide", n < 2);
+    $("readAllBtn").textContent = "Match all " + n + " lines at once";
+    $("readBtn").textContent = n > 1 ? "Next: read the boxed line" : "Next: read the letters";
+    if (n) pickLine(0);
   }
 
   /** A found line picked: the box round it, then straightened by itself. */
@@ -188,9 +220,10 @@
   }
 
   /** The box's four corners in the photo (top left, top right, bottom right, bottom left). */
-  function corners() {
-    if (state.slant && state.quad) return state.quad;
-    const r = state.rect, cx = r.x + r.w / 2, cy = r.y + r.h / 2, a = state.angle * Math.PI / 180;
+  function corners(b) {
+    b = b || state;
+    if (b.slant && b.quad) return b.quad;
+    const r = b.rect, cx = r.x + r.w / 2, cy = r.y + r.h / 2, a = b.angle * Math.PI / 180;
     const pts = [[-r.w / 2, -r.h / 2], [r.w / 2, -r.h / 2], [r.w / 2, r.h / 2], [-r.w / 2, r.h / 2]];
     return pts.map(([x, y]) => [cx + x * Math.cos(a) - y * Math.sin(a), cy + x * Math.sin(a) + y * Math.cos(a)]);
   }
@@ -262,8 +295,8 @@
 
   /** The boxed line taken out of the photo, straight: each pixel from the four corners (bilinear), about 200
    *  pixels high. */
-  function takeLine() {
-    const q = corners(), im = state.img;
+  function takeLine(b) {
+    const q = corners(b), im = state.img;
     const top = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), left = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]);
     const H = Math.max(40, Math.min(240, Math.round(left))), W = Math.max(40, Math.min(3000, Math.round(top * H / left)));
     const src = im.getContext("2d").getImageData(0, 0, im.width, im.height).data, sw = im.width, sh = im.height;
@@ -319,35 +352,135 @@
     return worker;
   }
 
-  async function readLetters() {
+  /** A job of the box as it is now (its own copy: the box can then be moved for another line). */
+  function jobOfBox() {
+    return { rect: { ...state.rect }, angle: state.angle, slant: state.slant, quad: state.quad && state.quad.map(v => v.slice()) };
+  }
+
+  /** Next: the boxed line. */
+  function readBoxed() { readJobs([jobOfBox()]); }
+
+  /** Every line found, at once, each straightened by itself. */
+  function readAll() {
+    const keep = { rect: state.rect, angle: state.angle, slant: state.slant, quad: state.quad };
+    // top to bottom, as the sign reads
+    const jobs = state.lines.slice().sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2)).map(r => {
+      state.slant = false; state.quad = null; state.angle = 0; state.rect = { ...r };
+      state.angle = findAngle();
+      return jobOfBox();
+    });
+    Object.assign(state, keep);
+    readJobs(jobs);
+  }
+
+  /** The line's picture made ready for the reader: the ink black on white, with a margin, the letters px pixels
+   *  high (the reader misses both small and very big letters, and reads some sizes better than others). raw: the
+   *  photo's own grays instead of the ink (for another try). */
+  function forReader(j, raw, px) {
+    const c = j.line, ib = FM.inkBox(j.found), k = j.found.length ? px / Math.max(8, ib.y1 - ib.y0) : 1, m = 24;
+    const out = document.createElement("canvas");
+    out.width = Math.round(c.width * k) + 2 * m; out.height = Math.round(c.height * k) + 2 * m;
+    const g = out.getContext("2d");
+    g.fillStyle = "#fff"; g.fillRect(0, 0, out.width, out.height);
+    const ink = document.createElement("canvas");
+    ink.width = c.width; ink.height = c.height;
+    const ig = ink.getContext("2d"), id = c.getContext("2d").getImageData(0, 0, c.width, c.height);
+    if (raw) {
+      // the grays, dark letters on light (turned over when the letters are the light ones)
+      const gr = FM.gray(id.data, c.width, c.height);
+      let inkSum = 0, bgSum = 0, ni = 0;
+      for (let i = 0; i < gr.length; i++) if (j.mask[i]) { inkSum += gr[i]; ni++; } else bgSum += gr[i];
+      const flip = ni && inkSum / ni > bgSum / Math.max(1, gr.length - ni);
+      for (let i = 0; i < gr.length; i++) { const v = flip ? 255 - gr[i] : gr[i]; id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255; }
+    } else {
+      for (let i = 0; i < j.mask.length; i++) { const v = j.mask[i] ? 0 : 255; id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255; }
+    }
+    ig.putImageData(id, 0, 0);
+    g.imageSmoothingQuality = "high";
+    g.drawImage(ink, m, m, out.width - 2 * m, out.height - 2 * m);
+    return out;
+  }
+
+  /** The words of a line read, at three sizes (and the photo's grays), the reading found most often kept. */
+  async function readJob(j) {
+    const w = await reader(), want = j.found.length;
+    const one = async (raw, px) => {
+      try {
+        const r = await w.recognize(forReader(j, raw, px));
+        const text = (r.data.text || "").replace(/\s+/g, " ").trim(), conf = (r.data.symbols || []).map(s => s.confidence);
+        const n = text.replace(/\s+/g, "").length, mean = conf.length ? conf.reduce((a, b) => a + b, 0) / conf.length : 0;
+        return { text, conf, fits: n === want && n > 0, mean };
+      } catch (_) { return { text: "", conf: [], fits: false, mean: 0 }; }
+    };
+    // the ink read with the letters at three sizes (one size alone reads some letters wrong: "Happy Bothday" at
+    // 100 pixels, "Happy Birthday" at 45 and 70), and the photo's own grays too when none gives a letter for every
+    // piece; the words read most often win, those with a letter for every piece first, then the surest
+    const tries = [];
+    for (const px of [70, 45, 100]) tries.push(await one(false, px));
+    if (!tries.some(t => t.fits) && want) tries.push(await one(true, 80));
+    const votes = new Map();
+    for (const t of tries) {
+      if (!t.text) continue;
+      const v = votes.get(t.text) || { t, n: 0, mean: 0 };
+      v.n++; v.mean = Math.max(v.mean, t.mean); if (t.mean >= v.t.mean) v.t = t;
+      votes.set(t.text, v);
+    }
+    const best = Array.from(votes.values()).sort((a, b) => (b.t.fits - a.t.fits) || (b.n - a.n) || (b.mean - a.mean))[0];
+    if (!best) { j.words = ""; j.conf = []; return; }
+    j.words = best.t.text; j.conf = best.t.conf;
+  }
+
+  async function readJobs(jobs) {
     state.picked = null;
     $("letterEdit").classList.add("hide");
-    state.line = takeLine();
-    const c = state.line, g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
-    state.mask = FM.inkMask(g, c.width, c.height);
-    state.found = FM.letters(state.mask, c.width, c.height);
+    for (const j of jobs) {
+      j.line = takeLine(j);
+      const c = j.line, g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+      j.mask = FM.inkMask(g, c.width, c.height);
+      j.found = FM.letters(j.mask, c.width, c.height);
+      j.words = ""; j.conf = []; j.results = null;
+    }
+    state.jobs = jobs; state.cur = 0; state.reached = 3;
     show("s3");
-    drawLine([]);
-    $("readBusy").textContent = "Reading the letters...";
+    showJob(0);
     $("words").value = "";
-    let text = "", conf = [];
-    try {
-      const w = await reader();
-      // the reader works best on dark letters on white: the ink drawn black
-      const clean = document.createElement("canvas");
-      clean.width = c.width + 40; clean.height = c.height + 40;
-      const cg = clean.getContext("2d");
-      cg.fillStyle = "#fff"; cg.fillRect(0, 0, clean.width, clean.height);
-      const id = cg.getImageData(20, 20, c.width, c.height);
-      for (let i = 0; i < state.mask.length; i++) if (state.mask[i]) { id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = 0; }
-      cg.putImageData(id, 20, 20);
-      const r = await w.recognize(clean);
-      text = (r.data.text || "").replace(/\s+/g, " ").trim();
-      for (const s of (r.data.symbols || [])) conf.push(s.confidence);
-    } catch (e) { text = ""; }
+    $("findBtn").disabled = true;
+    for (let i = 0; i < jobs.length; i++) {
+      $("readBusy").textContent = jobs.length > 1 ? "Reading line " + (i + 1) + " of " + jobs.length + "..." : "Reading the letters...";
+      await readJob(jobs[i]);
+      if (i === state.cur) $("words").value = jobs[i].words;
+      lineTabs();
+      if (i === state.cur) countLetters();
+    }
     $("readBusy").textContent = "";
-    $("words").value = text;
-    state.conf = conf;
+    countLetters();
+  }
+
+  /** Is a line ready to match: a letter for every piece, or joined letters (script, fewer pieces than letters). */
+  function readyOf(j) {
+    const want = (j.words || "").replace(/\s+/g, "").length, n = j.found.length;
+    return { ok: want === n && n > 0, joined: n > 0 && n < want, want, n };
+  }
+
+  /** The lines' buttons over the letters (only when there are two or more). */
+  function lineTabs() {
+    const box = $("lineTabs");
+    box.innerHTML = "";
+    box.classList.toggle("hide", state.jobs.length < 2);
+    state.jobs.forEach((j, i) => {
+      const b = document.createElement("button"), r = readyOf(j);
+      b.className = "g" + (i === state.cur ? " cur" : "");
+      b.textContent = "Line " + (i + 1) + (j.words ? ": " + j.words : "") + (r.ok || r.joined ? "  ✓" : "");
+      b.addEventListener("click", () => showJob(i));
+      box.appendChild(b);
+    });
+  }
+
+  function showJob(i) {
+    state.cur = i; state.picked = null;
+    $("letterEdit").classList.add("hide");
+    $("words").value = J().words || "";
+    lineTabs();
     countLetters();
   }
 
@@ -355,7 +488,7 @@
   function letterAt(e) {
     const c = $("lineCanvas"), r = c.getBoundingClientRect(), k = c.width / r.width;
     const x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k;
-    const i = state.found.findIndex(f => x >= f.x0 - 2 && x <= f.x1 + 2 && y >= f.y0 - 2 && y <= f.y1 + 2);
+    const i = J().found.findIndex(f => x >= f.x0 - 2 && x <= f.x1 + 2 && y >= f.y0 - 2 && y <= f.y1 + 2);
     state.picked = i >= 0 ? i : null;
     $("letterEdit").classList.toggle("hide", i < 0);
     if (i < 0) { countLetters(); return; }
@@ -376,77 +509,118 @@
   }
 
   function drawLine(unsure) {
-    const src = state.line, c = $("lineCanvas");
+    const j = J(), src = j.line, c = $("lineCanvas");
     c.width = src.width; c.height = src.height;
     const g = c.getContext("2d");
     g.drawImage(src, 0, 0);
     g.lineWidth = Math.max(2, src.height / 90);
-    state.found.forEach((f, i) => {
+    j.found.forEach((f, i) => {
       g.strokeStyle = i === state.picked ? "#ffd23f" : unsure.includes(i) ? "#ff5a5a" : "#3ca0ff";
       g.strokeRect(f.x0 - 1, f.y0 - 1, f.x1 - f.x0 + 2, f.y1 - f.y0 + 2);
     });
   }
 
   function countLetters() {
-    const want = $("words").value.replace(/\s+/g, "").length, n = state.found.length;
+    const j = J();
+    if (!j) return;
+    j.words = $("words").value;
     const unsure = [];
-    state.conf.forEach((cf, i) => { if (cf < 60 && i < n) unsure.push(i); });
+    j.conf.forEach((cf, i) => { if (cf < 60 && i < j.found.length) unsure.push(i); });
     drawLine(unsure);
-    const ok = want === n && n > 0, joined = n > 0 && n < want;
+    const { ok, joined, want, n } = readyOf(j);
     $("count").innerHTML = ok ? '<span class="good">&#10003; ' + n + " letters found</span>"
       : joined ? '<span class="good">&#10003; joined letters (script): the whole line is compared</span>'
       : '<span class="warn">' + n + " letters found in the photo, " + want + " in the words: fix the words, or box the line again</span>";
-    $("findBtn").disabled = !(ok || joined);
+    const ready = state.jobs.filter(x => { const r = readyOf(x); return r.ok || r.joined; }).length;
+    $("findBtn").disabled = !ready;
+    $("findBtn").textContent = state.jobs.length > 1 ? "Find the fonts (" + ready + " of " + state.jobs.length + " lines)" : "Find the fonts";
+    const tabs = $("lineTabs").children;
+    if (tabs.length === state.jobs.length) state.jobs.forEach((x, i) => {
+      const r = readyOf(x);
+      tabs[i].textContent = "Line " + (i + 1) + (x.words ? ": " + x.words : "") + (r.ok || r.joined ? "  ✓" : "");
+    });
   }
 
   // ---- 4: the closest fonts --------------------------------------------------------------------------------------
 
-  async function findFonts() {
-    const text = $("words").value;
-    state.photo = FM.pair(state.found, text);
-    state.text = text;
-    state.chars = Array.from(new Set(Array.from(text.replace(/\s+/g, "")).concat(["H"])));
-    // letters that are joined (script): the whole line is compared instead of letter by letter
-    state.whole = !state.photo;
-    if (state.whole) {
-      if (!state.found.length) return;
-      state.photoLine = FM.lineCells(state.mask, state.line.width, state.line.height, state.found);
+  /** A line's words made ready to compare: its letters paired with the words', or the whole line (script). */
+  function prepare(j) {
+    const text = j.words;
+    j.text = text;
+    j.photo = FM.pair(j.found, text);
+    j.chars = Array.from(new Set(Array.from(text.replace(/\s+/g, "")).concat(["H"])));
+    j.whole = !j.photo;
+    if (j.whole) {
+      j.photoLine = FM.lineCells(j.mask, j.line.width, j.line.height, j.found);
+      j.photoFine = FM.maskCells(j.mask, j.line.width, j.line.height, FM.inkBox(j.found));
     }
-    const score = letters => state.whole ? FM.alikeLine(state.photoLine, letters, state.text) : FM.alike(state.photo, letters);
-    state.score = score;
+    // how alike the photo is to a font at some settings: letter by letter, or the whole line drawn with the font
+    // itself (its letters joined as the font joins them)
+    j.score = (font, at) => j.whole ? lineAlike(j, font, at) : FM.alike(j.photo, drawnLetters(font, at, j.chars));
+  }
+
+  /** The whole line of words drawn with the font itself at these settings, compared with the photo's line. */
+  function lineAlike(j, font, at) {
+    const cells = drawnLine(font, at, j.text);
+    return cells ? FM.alikeCells(j.photoFine, cells) : 0;
+  }
+
+  async function findFonts() {
+    const jobs = state.jobs.filter(j => { const r = readyOf(j); return r.ok || r.joined; });
+    if (!jobs.length) return;
+    jobs.forEach(prepare);
+    state.reached = 4;
     show("s4");
-    drawSmall();
     $("list").innerHTML = "";
-    $("more").classList.add("hide");
-    $("rankBusy").innerHTML = 'Comparing with every font...<div class="bar"><div id="rankBar"></div></div>';
+    const fonts = (state.families || 0).toLocaleString();
+    $("rankBusy").innerHTML = "Comparing with " + (state.families ? fonts + " Google fonts" : "the Google fonts") +
+      '...<div class="bar"><div id="rankBar"></div></div>';
+    const bar = f => { const b = $("rankBar"); if (b) b.style.width = Math.round(f * 100) + "%"; };
     const kind = $("kind").value;
     const kinds = kind ? [kind] : state.catalog.kinds;
     for (let i = 0; i < kinds.length; i++) {
       state.bins[kinds[i]] = await loadBin(kinds[i]);
-      $("rankBar").style.width = Math.round((i + 1) / kinds.length * 60) + "%";
+      bar((i + 1) / kinds.length * 0.3);
     }
     const bins = {};
     for (const k of kinds) bins[k] = await state.bins[k];
-    await new Promise(r => setTimeout(r, 20));
-    let res = state.whole ? FM.rankLine(state.photoLine, state.text, state.catalog, bins, kinds, 14)
-                          : FM.rank(state.photo, state.catalog, bins, kinds, 14);
-    // the variable fonts among the best: their best settings between the samples, with the font itself
-    for (let i = 0; i < res.length; i++) {
-      $("rankBar").style.width = Math.round(60 + (i + 1) / res.length * 40) + "%";
-      const r = res[i];
-      if (!r.entry.axes) continue;
-      try {
-        const font = await fontOf(r.entry);
-        const axes = usableAxes(font);
-        const start = { ...(r.entry.at || {}) };
-        const best = FM.closeIn(axes, start, at => score(drawnLetters(font, at)), 5);
-        r.at = best.at; r.score = Math.max(r.score, best.score);
-      } catch (e) { console.warn("settings", r.entry.family, e && e.message); /* the sample's settings stay */ }
+    for (let ji = 0; ji < jobs.length; ji++) {
+      const j = jobs[ji], part = f => bar(0.3 + (ji + f) / jobs.length * 0.7);
+      if (jobs.length > 1) $("rankBusy").firstChild.textContent = "Comparing line " + (ji + 1) + " of " + jobs.length + " with " + fonts + " Google fonts...";
+      await new Promise(r => setTimeout(r, 20));
+      let res;
+      if (j.whole) {
+        // joined script: a first look with the fonts file's letters put side by side (rough), then the closest 40
+        // drawn with the font itself, their letters joined as the font joins them, and compared again
+        res = FM.rankLine(j.photoLine, j.text, state.catalog, bins, kinds, 40);
+        for (let i = 0; i < res.length; i++) {
+          part(i / res.length * 0.6);
+          try {
+            const font = await fontOf(res[i].entry);
+            res[i].score = j.score(font, res[i].entry.at || {});
+          } catch (e) { res[i].score = 0; }
+        }
+        res.sort((a, b) => b.score - a.score);
+        res = res.slice(0, 14);
+      } else res = FM.rank(j.photo, state.catalog, bins, kinds, 14);
+      // the variable fonts among the best: their best settings between the samples, with the font itself
+      for (let i = 0; i < res.length; i++) {
+        part((j.whole ? 0.6 : 0) + (i + 1) / res.length * (j.whole ? 0.4 : 1));
+        const r = res[i];
+        if (!r.entry.axes) continue;
+        try {
+          const font = await fontOf(r.entry);
+          const axes = usableAxes(font);
+          const best = FM.closeIn(axes, { ...(r.entry.at || {}) }, at => j.score(font, at), j.whole ? 3 : 5);
+          r.at = best.at; r.score = Math.max(r.score, best.score);
+        } catch (e) { console.warn("settings", r.entry.family, e && e.message); /* the sample's settings stay */ }
+        await new Promise(r => setTimeout(r, 0));
+      }
+      res.sort((a, b) => b.score - a.score);
+      j.results = res.slice(0, 10);
     }
-    res.sort((a, b) => b.score - a.score);
-    state.results = res.slice(0, 10);
     $("rankBusy").innerHTML = "";
-    await showResults(7);
+    await showAll();
   }
 
   /** A font file, read once (fontkit reads WOFF2 and every setting of a variable font). */
@@ -470,13 +644,14 @@
     return out;
   }
 
+  const atFont = (font, at) => at && Object.keys(at).length ? font.getVariation(at) : font;
+
   const drawCache = new Map();
-  /** The photo's letters drawn in this font at these settings, measured as the fonts file measures them. */
-  function drawnLetters(font, at) {
-    const key = font.postscriptName + JSON.stringify(at) + state.chars.join("");
+  /** These letters drawn in this font at these settings, measured as the fonts file measures them. */
+  function drawnLetters(font, at, chars) {
+    const key = font.postscriptName + JSON.stringify(at) + chars.join("");
     if (drawCache.has(key)) return drawCache.get(key);
-    const f = at && Object.keys(at).length ? font.getVariation(at) : font;
-    const chars = state.chars;
+    const f = atFont(font, at);
     const EM = 160, c = document.createElement("canvas");
     c.width = EM * 3; c.height = EM * 3;
     const g = c.getContext("2d", { willReadFrequently: true });
@@ -505,10 +680,44 @@
     return m;
   }
 
-  function drawSmall() {
-    const s = state.line, c = $("photoSmall");
-    c.width = s.width; c.height = s.height;
-    c.getContext("2d").drawImage(s, 0, 0);
+  const lineCache = new Map();
+  let lineCanvas = null;
+  /** The words drawn as one line in this font at these settings (laid out by the font: its joins and kerning), as
+   *  FM.maskCells' cells over the ink's box; null when the font has none of the letters. */
+  function drawnLine(font, at, text) {
+    const key = font.postscriptName + JSON.stringify(at) + "|" + text;
+    if (lineCache.has(key)) return lineCache.get(key);
+    const f = atFont(font, at), run = f.layout(text);
+    let out = null;
+    if (run.glyphs.some(g => g.id)) {
+      const H = 64, s = H / f.unitsPerEm, bb = run.bbox;
+      const W = Math.min(4000, Math.ceil((bb.maxX - bb.minX) * s) + 8), HH = Math.ceil((bb.maxY - bb.minY) * s) + 8;
+      if (!lineCanvas) lineCanvas = document.createElement("canvas");
+      const c = lineCanvas;
+      c.width = Math.max(8, W); c.height = Math.max(8, HH);
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.clearRect(0, 0, c.width, c.height);
+      g.fillStyle = "#000";
+      let x = 0;
+      run.glyphs.forEach((gl, i) => {
+        const p = run.positions[i];
+        g.setTransform(s, 0, 0, -s, 4 + (x + p.xOffset - bb.minX) * s, 4 + (bb.maxY - p.yOffset) * s);
+        g.beginPath(); gl.path.toFunction()(g); g.fill("nonzero");
+        x += p.xAdvance;
+      });
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data, m = new Uint8Array(c.width * c.height);
+      let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;
+      for (let i = 0; i < m.length; i++) if (d[i * 4 + 3] >= 128) {
+        m[i] = 1;
+        const px = i % c.width, py = (i - px) / c.width;
+        if (px < x0) x0 = px; if (px >= x1) x1 = px + 1; if (py < y0) y0 = py; if (py >= y1) y1 = py + 1;
+      }
+      if (x1 > x0 && y1 > y0) out = FM.maskCells(m, c.width, c.height, { x0, y0, x1, y1 });
+    }
+    if (lineCache.size > 4000) lineCache.clear();
+    lineCache.set(key, out);
+    return out;
   }
 
   function settingsText(r) {
@@ -519,10 +728,41 @@
     return parts.length ? parts.join(", ") : "variable";
   }
 
-  async function showResults(n) {
+  /** Every line's list: one under the other, each with its line of the photo over it. */
+  async function showAll() {
     const list = $("list");
     list.innerHTML = "";
-    const res = state.results.slice(0, n);
+    const jobs = state.jobs.filter(j => j.results);
+    $("photoSide").classList.toggle("hide", jobs.length > 1);
+    if (jobs.length === 1) drawSmall(jobs[0]);
+    for (const j of jobs) {
+      const block = document.createElement("div");
+      block.className = "lineblock";
+      if (jobs.length > 1) {
+        const head = document.createElement("div");
+        head.className = "linehead";
+        head.innerHTML = '<b></b><canvas></canvas>';
+        head.querySelector("b").textContent = "Line " + (state.jobs.indexOf(j) + 1) + ": " + j.words;
+        const c = head.querySelector("canvas");
+        c.width = j.line.width; c.height = j.line.height;
+        c.getContext("2d").drawImage(j.line, 0, 0);
+        block.appendChild(head);
+      }
+      const inner = document.createElement("div"), more = document.createElement("a");
+      more.href = "#"; more.className = "more"; more.textContent = "Show 3 more...";
+      more.addEventListener("click", e => { e.preventDefault(); showResults(j, 10); });
+      block.appendChild(inner); block.appendChild(more);
+      list.appendChild(block);
+      j.box = inner; j.more = more;
+      await showResults(j, j.shown || (jobs.length > 1 ? 5 : 7));
+    }
+  }
+
+  async function showResults(j, n) {
+    const box = j.box;
+    box.innerHTML = "";
+    j.shown = n;
+    const res = j.results.slice(0, n);
     for (let i = 0; i < res.length; i++) {
       const r = res[i];
       const d = document.createElement("div");
@@ -531,18 +771,24 @@
         (r.score >= 85 ? "good" : "warn") + '">' + r.score.toFixed(0) + "% alike</span></div><canvas></canvas>";
       d.querySelector("b").textContent = r.entry.family;
       d.querySelector("span").textContent = settingsText(r);
-      d.addEventListener("click", () => pick(r));
-      list.appendChild(d);
-      try { await drawOver(d.querySelector("canvas"), r); } catch (e) { console.warn("overlay", r.entry.family, e && e.message); }
+      d.addEventListener("click", () => pick(r, j));
+      box.appendChild(d);
+      try { await drawOver(d.querySelector("canvas"), r, j); } catch (e) { console.warn("overlay", r.entry.family, e && e.message); }
     }
-    $("more").classList.toggle("hide", n >= state.results.length);
+    j.more.classList.toggle("hide", n >= j.results.length);
+  }
+
+  function drawSmall(j) {
+    const s = j.line, c = $("photoSmall");
+    c.width = s.width; c.height = s.height;
+    c.getContext("2d").drawImage(s, 0, 0);
   }
 
   /** The font's words drawn over the photo's ink (pink), at the photo's letter height and baseline; or the visitor's
    *  own words in the font (Show: In my own words). */
-  async function drawOver(c, r) {
+  async function drawOver(c, r, j) {
     const font = await fontOf(r.entry), at = r.at || r.entry.at || {};
-    const f = Object.keys(at).length ? font.getVariation(at) : font;
+    const f = atFont(font, at);
     const own = document.querySelector('input[name=showWords]:checked').value === "own" && $("ownWords").value.trim();
     if (own) {
       const run = f.layout($("ownWords").value.trim()), bb = run.bbox, H = 120, s = (H * 0.8) / Math.max(1, bb.maxY - bb.minY);
@@ -559,11 +805,10 @@
       g.setTransform(1, 0, 0, 1, 0, 0);
       return;
     }
-    const line = state.line, mask = state.mask, W = line.width, H = line.height;
+    const line = j.line, mask = j.mask, W = line.width, H = line.height;
     // only the part with the letters (and a little round it)
-    const pad = Math.round(H * 0.05);
-    const lx0 = Math.max(0, Math.min(...state.found.map(f => f.x0)) - pad), lx1 = Math.min(W, Math.max(...state.found.map(f => f.x1)) + pad);
-    const ly0 = Math.max(0, Math.min(...state.found.map(f => f.y0)) - pad), ly1 = Math.min(H, Math.max(...state.found.map(f => f.y1)) + pad);
+    const pad = Math.round(H * 0.05), ib = FM.inkBox(j.found);
+    const lx0 = Math.max(0, ib.x0 - pad), lx1 = Math.min(W, ib.x1 + pad), ly0 = Math.max(0, ib.y0 - pad), ly1 = Math.min(H, ib.y1 + pad);
     c.width = lx1 - lx0; c.height = ly1 - ly0;
     c.style.flex = "none"; c.style.height = "60px"; c.style.width = Math.round(60 * c.width / c.height) + "px"; c.style.maxWidth = "100%";
     const g = c.getContext("2d");
@@ -573,28 +818,30 @@
     const pc = document.createElement("canvas");
     pc.width = W; pc.height = H; pc.getContext("2d").putImageData(pink, 0, 0);
     g.drawImage(pc, 0, 0);
-    if (state.whole) {
-      // the font's line laid over the photo's, the same height, from the same left
-      const run = f.layout(state.text), bb = run.bbox, s = (ly1 - ly0 - 2 * pad) / Math.max(1, bb.maxY - bb.minY);
+    if (j.whole) {
+      // the font's line laid over the photo's ink box: the same height and the same width, as it was compared
+      const run = f.layout(j.text), bb = run.bbox;
+      const sy = (ib.y1 - ib.y0) / Math.max(1, bb.maxY - bb.minY), sx = (ib.x1 - ib.x0) / Math.max(1, bb.maxX - bb.minX);
       g.fillStyle = "rgba(29,36,51,0.92)";
       let x = 0;
       run.glyphs.forEach((gl, i) => {
-        g.setTransform(s, 0, 0, -s, (lx0 + pad) - lx0 + (x - bb.minX) * s, (ly1 - pad) - ly0 + bb.minY * s);
+        const p = run.positions[i];
+        g.setTransform(sx, 0, 0, -sy, ib.x0 - lx0 + (x + p.xOffset - bb.minX) * sx, ib.y0 - ly0 + (bb.maxY - p.yOffset) * sy);
         g.beginPath(); gl.path.toFunction()(g); g.fill("nonzero");
-        x += run.positions[i].xAdvance;
+        x += p.xAdvance;
       });
       g.setTransform(1, 0, 0, 1, 0, 0);
       return;
     }
     // the font's letters, each over its own letter of the photo (scaled by the line's cap height)
-    const letters = drawnLetters(font, at);
+    const letters = drawnLetters(font, at, j.chars);
     let sxy = 0, sxx = 0;
-    for (const p of state.photo) { const m = letters[p.ch]; if (m) { sxy += (p.y1 - p.y0) * m.h; sxx += m.h * m.h; } }
+    for (const p of j.photo) { const m = letters[p.ch]; if (m) { sxy += (p.y1 - p.y0) * m.h; sxx += m.h * m.h; } }
     const capPx = sxx ? sxy / sxx : H * 0.7;
     const H0 = f.glyphForCodePoint(72), cap = (H0 && H0.id && H0.path.bbox.maxY) || f.capHeight || f.unitsPerEm * 0.7;
     const s = capPx / cap;
     g.fillStyle = "rgba(29,36,51,0.92)";
-    for (const p of state.photo) {
+    for (const p of j.photo) {
       const gl = f.glyphForCodePoint(p.ch.codePointAt(0)), m = letters[p.ch];
       if (!gl || !gl.id || !m) continue;
       const bb = gl.path.bbox;
@@ -608,8 +855,8 @@
 
   // ---- the picked font and the PDF -------------------------------------------------------------------------------
 
-  async function pick(r) {
-    state.pick = r;
+  async function pick(r, j) {
+    state.pick = r; state.pickJob = j;
     const font = await fontOf(r.entry);
     state.font = font;
     state.foundAt = { ...(r.at || r.entry.at || {}) };
@@ -617,7 +864,7 @@
     $("pickName").textContent = r.entry.family;
     $("pickScore").textContent = r.score.toFixed(0) + "% alike";
     $("pickLink").href = "https://fonts.google.com/specimen/" + encodeURIComponent(r.entry.family).replace(/%20/g, "+");
-    $("make").value = $("words").value;
+    $("make").value = j.words;
     makeSliders();
     show("s5");
     preview();
@@ -664,7 +911,7 @@
   /** The words as outlines, each letter's overlapping pieces joined: [{d (SVG path in points, y down), ...}], and
    *  the box round them (points). */
   function outlines() {
-    const at = state.at, f = Object.keys(at).length ? state.font.getVariation(at) : state.font;
+    const f = atFont(state.font, state.at);
     const text = $("make").value || " ";
     const H0 = f.glyphForCodePoint(72), cap = (H0 && H0.id && H0.path.bbox.maxY) || f.capHeight || f.unitsPerEm * 0.7;
     const s = heightPt() / cap, run = f.layout(text), extra = +$("spacing").value * f.unitsPerEm;
@@ -709,7 +956,7 @@
     g.setTransform(1, 0, 0, 1, 0, 0);
     // how alike the photo is at these settings
     if (state.pick && state.pick.entry.axes) {
-      const s = state.score(drawnLetters(state.font, state.at));
+      const s = state.pickJob.score(state.font, state.at);
       $("pickScore").textContent = s.toFixed(0) + "% alike";
     }
   }
@@ -733,7 +980,7 @@
   // ---- wiring ----------------------------------------------------------------------------------------------------
 
   $("signinBtn").addEventListener("click", signIn);
-  $("code").addEventListener("keydown", e => { if (e.key === "Enter") signIn(); });
+  $("password").addEventListener("keydown", e => { if (e.key === "Enter") signIn(); });
   $("chooseBtn").addEventListener("click", () => $("file").click());
   $("cameraBtn").addEventListener("click", () => $("camera").click());
   $("file").addEventListener("change", e => takeFile(e.target.files[0]));
@@ -760,7 +1007,8 @@
     findTheLines();
     drawBox();
   });
-  $("readBtn").addEventListener("click", readLetters);
+  $("readBtn").addEventListener("click", readBoxed);
+  $("readAllBtn").addEventListener("click", readAll);
   $("words").addEventListener("input", countLetters);
   $("lineCanvas").addEventListener("click", letterAt);
   $("letterCh").addEventListener("input", () => {
@@ -771,38 +1019,55 @@
   $("letterOut").addEventListener("click", () => {
     if (state.picked == null) return;
     const i = state.picked;
-    state.found.splice(i, 1);
+    J().found.splice(i, 1);
     // its letter goes from the words too when the words had one for every piece
     const chars = Array.from($("words").value.replace(/\s+/g, ""));
-    if (chars.length === state.found.length + 1) {
+    if (chars.length === J().found.length + 1) {
       const w = Array.from($("words").value); let n = -1;
       for (let k = 0; k < w.length; k++) if (!/\s/.test(w[k]) && ++n === i) { w.splice(k, 1); break; }
       $("words").value = w.join("");
     }
-    state.conf.splice(i, 1);
+    J().conf.splice(i, 1);
     state.picked = null;
     $("letterEdit").classList.add("hide");
     countLetters();
   });
   $("findBtn").addEventListener("click", findFonts);
   $("kind").addEventListener("change", findFonts);
-  $("more").addEventListener("click", e => { e.preventDefault(); showResults(10); });
   let ownTimer = null;
   for (const r of document.querySelectorAll("input[name=showWords]")) r.addEventListener("change", () => {
     const own = r.value === "own" && r.checked;
     $("ownWords").classList.toggle("hide", !own);
     if (own && !$("ownWords").value) $("ownWords").value = $("words").value;
     if (own) $("ownWords").focus();
-    showResults(document.querySelectorAll(".res").length || 7);
+    showAll();
   });
-  $("ownWords").addEventListener("input", () => { clearTimeout(ownTimer); ownTimer = setTimeout(() => showResults(document.querySelectorAll(".res").length || 7), 300); });
+  $("ownWords").addEventListener("input", () => { clearTimeout(ownTimer); ownTimer = setTimeout(showAll, 300); });
   $("resetAxes").addEventListener("click", e => { e.preventDefault(); state.at = { ...state.foundAt }; makeSliders(); preview(); });
   for (const id of ["make", "height", "spacing"]) $(id).addEventListener("input", preview);
   $("pdfBtn").addEventListener("click", makePdf);
   $("back1").addEventListener("click", () => show("s1"));
   $("back2").addEventListener("click", () => { show("s2"); drawBox(); });
-  $("back3").addEventListener("click", () => show("s3"));
+  $("back3").addEventListener("click", () => { show("s3"); showJob(state.cur); });
   $("back4").addEventListener("click", () => show("s4"));
+  for (const el of document.querySelectorAll(".st")) el.addEventListener("click", () => goStep(+el.dataset.step));
+  $("home").addEventListener("click", startAgain);
+  $("again").addEventListener("click", startAgain);
+  // a picture pasted (owner, 1 Dec: "I should also be able to paste an image"): Ctrl+V anywhere, or the button
+  document.addEventListener("paste", e => {
+    if (!$("signin").classList.contains("hide")) return;
+    const f = Array.from((e.clipboardData && e.clipboardData.items) || []).find(it => it.kind === "file" && it.type.startsWith("image/"));
+    if (f) { e.preventDefault(); takeFile(f.getAsFile()); }
+  });
+  $("pasteBtn").addEventListener("click", async () => {
+    try {
+      for (const it of await navigator.clipboard.read()) {
+        const t = it.types.find(x => x.startsWith("image/"));
+        if (t) { takeFile(await it.getType(t)); return; }
+      }
+      alert("There is no picture to paste: copy one first.");
+    } catch (_) { alert("The browser didn't let the page paste: press Ctrl+V (Command+V on a Mac) instead."); }
+  });
   boxDrag();
   // straighten by itself once the box has been moved onto the words (after the first drag)
   $("boxCanvas").addEventListener("pointerup", () => {
@@ -813,7 +1078,7 @@
   });
 
   // for the tests: the page's parts
-  window.FontMatchPage = { state, takeLine, readLetters, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf };
+  window.FontMatchPage = { state, takeLine, readBoxed, readAll, readJobs, jobOfBox, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf, goStep, startAgain };
 
   showSamples();
   try { state.pass = sessionStorage.getItem("fm_pass"); } catch (_) { }

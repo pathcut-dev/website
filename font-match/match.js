@@ -15,17 +15,39 @@
     return g;
   }
 
-  /** Otsu's threshold of the grays. */
-  function otsu(g) {
+  /** The grays with each pixel the middle of itself and its 8 neighbours (a 3 x 3 median): the speckle and
+   *  scratches of a worn sign or a scan go, the letters' edges stay (a dark scratched sign read as "IRUIILK TURD"
+   *  for "TROTTER FORD" without it, and no line of lettering was found). */
+  function median3(g, w, h) {
+    const out = new Uint8Array(g.length), v = new Uint8Array(9);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        let n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = Math.min(h - 1, Math.max(0, y + dy));
+          for (let dx = -1; dx <= 1; dx++) v[n++] = g[yy * w + Math.min(w - 1, Math.max(0, x + dx))];
+        }
+        // the middle of nine: a few passes of a small sort
+        for (let i = 1; i < 9; i++) { const t = v[i]; let j = i - 1; while (j >= 0 && v[j] > t) { v[j + 1] = v[j]; j--; } v[j + 1] = t; }
+        out[y * w + x] = v[4];
+      }
+    return out;
+  }
+
+  /** Otsu's threshold of the grays (only those from lo to hi when given). */
+  function otsu(g, lo, hi) {
     const hist = new Float64Array(256);
-    for (let i = 0; i < g.length; i++) hist[g[i]]++;
+    lo = lo ?? 0; hi = hi ?? 255;
+    for (let i = 0; i < g.length; i++) if (g[i] >= lo && g[i] <= hi) hist[g[i]]++;
+    let total = 0;
+    for (let i = 0; i < 256; i++) total += hist[i];
     let sum = 0;
     for (let i = 0; i < 256; i++) sum += i * hist[i];
     let sB = 0, wB = 0, best = 0, t = 128;
     for (let i = 0; i < 256; i++) {
       wB += hist[i];
       if (!wB) continue;
-      const wF = g.length - wB;
+      const wF = total - wB;
       if (!wF) break;
       sB += i * hist[i];
       const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) * (mB - mF);
@@ -37,6 +59,7 @@
   /** The ink of the boxed line: 1 where ink. The background is the side of the threshold that runs round the box's
    *  edges (light letters on a dark sign, or dark on light, however much of the box the letters fill). */
   function inkMask(g, w, h) {
+    g = median3(g, w, h);
     const t = otsu(g);
     let dark = 0, n = 0;
     const edge = (x, y) => { n++; if (g[y * w + x] <= t) dark++; };
@@ -264,10 +287,15 @@
    * about the same height and on about the same line, three or more together.
    */
   function findLines(g, w, h) {
-    const t = otsu(g), out = [];
-    for (const inkDark of [true, false]) {
+    g = median3(g, w, h);
+    // three tones are common (black letters on a gray sign with white paper round it, a scan): the dark ones split
+    // again, and the light ones, as well as the whole
+    const t = otsu(g), out = [], tries = [];
+    for (const tt of [t, otsu(g, 0, t), otsu(g, t + 1, 255)])
+      for (const inkDark of [true, false]) if (!tries.some(x => x[0] === tt && x[1] === inkDark)) tries.push([tt, inkDark]);
+    for (const [tt, inkDark] of tries) {
       const m = new Uint8Array(w * h);
-      for (let i = 0; i < m.length; i++) m[i] = (g[i] <= t) === inkDark ? 1 : 0;
+      for (let i = 0; i < m.length; i++) m[i] = (g[i] <= tt) === inkDark ? 1 : 0;
       const { list } = pieces(m, w, h);
       const cand = list.filter(p => {
         const pw = p.x1 - p.x0, ph = p.y1 - p.y0, fill = p.n / (pw * ph);
@@ -386,6 +414,73 @@
     return Array.from(best.values()).sort((a, b) => b.score - a.score).slice(0, n || 10);
   }
 
-  root.FontMatch = { GRID, gray, otsu, inkMask, letters, shrink, pair, readFont, shapeOff, alike, rank, measureDrawn, closeIn, lineCells, fontLine, alikeLine, rankLine, findLines };
+  // ---- joined letters, the second look: the line drawn with the font itself -------------------------------------
+
+  const FINE = 40;
+
+  /** The box round the letters found: {x0, y0, x1, y1}. */
+  function inkBox(found) {
+    return { x0: Math.min(...found.map(f => f.x0)), y0: Math.min(...found.map(f => f.y0)),
+             x1: Math.max(...found.map(f => f.x1)), y1: Math.max(...found.map(f => f.y1)) };
+  }
+
+  /** The ink (m: 1 where ink, w x h) inside box as FINE rows of cells (a cell with a third ink is set: a script's
+   *  thin strokes kept). */
+  function maskCells(m, w, h, box) {
+    const bw = box.x1 - box.x0, bh = box.y1 - box.y0, cols = Math.max(4, Math.round(FINE * bw / bh)), cells = new Uint8Array(FINE * cols);
+    for (let r = 0; r < FINE; r++) {
+      const ya = box.y0 + r * bh / FINE, yb = box.y0 + (r + 1) * bh / FINE;
+      for (let c = 0; c < cols; c++) {
+        const xa = box.x0 + c * bw / cols, xb = box.x0 + (c + 1) * bw / cols;
+        let n = 0, t = 0;
+        for (let y = Math.floor(ya); y < Math.max(Math.floor(ya) + 1, Math.ceil(yb)) && y < h; y++)
+          for (let x = Math.floor(xa); x < Math.max(Math.floor(xa) + 1, Math.ceil(xb)) && x < w; x++) { t++; n += m[y * w + x]; }
+        cells[r * cols + c] = t && n / t >= 0.34 ? 1 : 0;
+      }
+    }
+    return { cells, cols, rows: FINE, aspect: bw / bh };
+  }
+
+  /** Each set cell's neighbours set too (a cell's slip either way forgiven). */
+  function grow(cells, cols, rows) {
+    const out = new Uint8Array(cells.length);
+    for (let r = 0; r < rows; r++)
+      for (let c = 0; c < cols; c++) {
+        if (!cells[r * cols + c]) continue;
+        for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+          const rr = r + dr, cc = c + dc;
+          if (rr >= 0 && rr < rows && cc >= 0 && cc < cols) out[rr * cols + cc] = 1;
+        }
+      }
+    return out;
+  }
+
+  /**
+   * How alike two lines of ink are (maskCells of each; 0 - 100), the second stretched to the first's width: how
+   * much of each one's ink is on or next to the other's (a stroke a little thinner or a cell along forgiven), how
+   * much is on it exactly, and how much wider or narrower the line is.
+   */
+  function alikeCells(a, b) {
+    const rows = a.rows, cols = a.cols, bb = new Uint8Array(rows * cols);
+    for (let r = 0; r < rows; r++)
+      for (let c = 0; c < cols; c++) bb[r * cols + c] = b.cells[r * b.cols + Math.min(b.cols - 1, Math.floor((c + 0.5) * b.cols / cols))];
+    const ga = grow(a.cells, cols, rows), gb = grow(bb, cols, rows);
+    let na = 0, nb = 0, aNear = 0, bNear = 0, both = 0, either = 0;
+    for (let i = 0; i < bb.length; i++) {
+      const x = a.cells[i], y = bb[i];
+      if (x) { na++; if (gb[i]) aNear++; }
+      if (y) { nb++; if (ga[i]) bNear++; }
+      if (x && y) both++;
+      if (x || y) either++;
+    }
+    if (!na || !nb) return 0;
+    const rec = aNear / na, prec = bNear / nb, f = 2 * rec * prec / Math.max(1e-6, rec + prec), iou = both / either;
+    const width = Math.min(1, Math.abs(Math.log(a.aspect / b.aspect)));
+    const off = (1 - f) * 0.45 + (1 - iou) * 0.35 + width * 0.2;
+    return Math.max(0, Math.round((1 - off) * 1000) / 10);
+  }
+
+  root.FontMatch = { GRID, gray, median3, otsu, inkMask, letters, shrink, pair, readFont, shapeOff, alike, rank, measureDrawn, closeIn, lineCells, fontLine, alikeLine, rankLine, findLines,
+                     inkBox, maskCells, alikeCells };
   if (typeof module !== "undefined") module.exports = root.FontMatch;
 })(typeof window !== "undefined" ? window : globalThis);
