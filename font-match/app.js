@@ -1098,6 +1098,47 @@
     document.body.appendChild(a); a.click(); a.remove();
   }
 
+  /** The photo as a JPEG of at most 1600 pixels: {bytes, w, h}, for the PDF and the SVG. */
+  async function photoJpeg() {
+    const src = state.orig, k = Math.min(1, 1600 / Math.max(src.width, src.height)), c = document.createElement("canvas");
+    c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+    c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
+    const jpg = await new Promise(r => c.toBlob(r, "image/jpeg", 0.85));
+    return { bytes: new Uint8Array(await jpg.arrayBuffer()), w: c.width, h: c.height };
+  }
+
+  function fileName(ext) {
+    return ($("make").value || "words").replace(/[^\w -]+/g, "").trim().slice(0, 60) + " - " + state.pick.entry.family + "." + ext;
+  }
+
+  function save(blob, name) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
+  /** The words as an SVG (owner, 1 Dec: "Svg output would be good option too"): the same outlines as the PDF, at the
+   *  letter height typed (the page in inches, drawn in points), each letter one path; the photo below if ticked. */
+  async function makeSvg() {
+    const o = outlines(), b = o.box, margin = 18, wPt = b.maxX - b.minX, hPt = b.maxY - b.minY;
+    let img = "", phW = 0, phH = 0;
+    if ($("pdfPhoto").checked && state.orig) {
+      const ph = await photoJpeg();
+      phW = Math.max(wPt, 144); phH = phW * ph.h / ph.w;
+      let bin = ""; for (let i = 0; i < ph.bytes.length; i += 32768) bin += String.fromCharCode.apply(null, ph.bytes.subarray(i, i + 32768));
+      img = '<image id="photo" x="0" y="0" width="' + phW.toFixed(2) + '" height="' + phH.toFixed(2) + '" href="data:image/jpeg;base64,' + btoa(bin) + '"/>';
+    }
+    const gap = img ? Math.max(18, hPt * 0.3) : 0, W = Math.max(wPt, phW) + margin * 2, H = hPt + gap + phH + margin * 2;
+    const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    const svg = '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="' + (W / 72).toFixed(3) + 'in" height="' + (H / 72).toFixed(3) +
+      'in" viewBox="0 0 ' + W.toFixed(2) + " " + H.toFixed(2) + '">\n<title>' + esc($("make").value) + " - " + esc(state.pick.entry.family) + "</title>\n" +
+      '<g id="words" transform="translate(' + (margin - b.minX).toFixed(2) + " " + (margin - b.minY).toFixed(2) + ')" fill="#000">\n' +
+      o.paths.map(d => '<path d="' + d + '"/>').join("\n") + "\n</g>\n" +
+      (img ? '<g transform="translate(' + margin + " " + (margin + hPt + gap).toFixed(2) + ')">' + img + "</g>\n" : "") + "</svg>\n";
+    save(new Blob([svg], { type: "image/svg+xml" }), fileName("svg"));
+  }
+
   async function makePdf() {
     const o = outlines(), b = o.box, margin = 18;
     const doc = await PDFLib.PDFDocument.create();
@@ -1109,23 +1150,16 @@
     // picture only: a cutter's program cuts the outlines and leaves it
     let photo = null, phW = 0, phH = 0;
     if ($("pdfPhoto").checked && state.orig) {
-      const src = state.orig, k = Math.min(1, 1600 / Math.max(src.width, src.height)), c = document.createElement("canvas");
-      c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
-      c.getContext("2d").drawImage(src, 0, 0, c.width, c.height);
-      const jpg = await new Promise(r => c.toBlob(r, "image/jpeg", 0.85));
-      photo = await doc.embedJpg(new Uint8Array(await jpg.arrayBuffer()));
-      phW = Math.max(wPt, 144); phH = phW * c.height / c.width;
+      const ph = await photoJpeg();
+      photo = await doc.embedJpg(ph.bytes);
+      phW = Math.max(wPt, 144); phH = phW * ph.h / ph.w;
     }
     const gap = photo ? Math.max(18, hPt * 0.3) : 0, pageW = Math.max(wPt, phW) + margin * 2;
     const page = doc.addPage([pageW, hPt + gap + phH + margin * 2]);
     // drawSvgPath's y goes down from its start, as the outlines' do
     for (const d of o.paths) page.drawSvgPath(d, { x: margin - b.minX, y: page.getHeight() - margin + b.minY, color: PDFLib.rgb(0, 0, 0) });
     if (photo) page.drawImage(photo, { x: margin, y: margin, width: phW, height: phH });
-    const bytes = await doc.save();
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-    a.download = ($("make").value || "words").replace(/[^\w -]+/g, "").trim().slice(0, 60) + " - " + state.pick.entry.family + ".pdf";
-    document.body.appendChild(a); a.click(); a.remove();
+    save(new Blob([await doc.save()], { type: "application/pdf" }), fileName("pdf"));
   }
 
   // ---- wiring ----------------------------------------------------------------------------------------------------
@@ -1204,6 +1238,7 @@
   for (const id of ["make", "height", "spacing"]) $(id).addEventListener("input", preview);
   $("pdfBtn").addEventListener("click", makePdf);
   $("fontBtn").addEventListener("click", downloadFont);
+  $("svgBtn").addEventListener("click", makeSvg);
   $("pdfPhoto").addEventListener("change", preview);
   $("back1").addEventListener("click", () => show("s1"));
   $("back2").addEventListener("click", () => { show("s2"); drawBox(); });
@@ -1237,7 +1272,7 @@
   });
 
   // for the tests: the page's parts
-  window.FontMatchPage = { state, takeLine, readBoxed, readBoxes, readJobs, select, deleteBox, addBox, levels, jobOfBox, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf, goStep, startAgain };
+  window.FontMatchPage = { state, makeSvg, takeLine, readBoxed, readBoxes, readJobs, select, deleteBox, addBox, levels, jobOfBox, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf, goStep, startAgain };
 
   showSamples();
   try { state.pass = sessionStorage.getItem("fm_pass"); } catch (_) { }
