@@ -13,7 +13,7 @@
   // time, and have two lists of matches"). A job: {rect, angle, slant, quad, line, mask, found, conf, words, photo,
   // whole, photoLine, chars, score, results, shown}.
   const state = { img: null, quad: null, angle: 0, slant: false, catalog: null, bins: {}, binsUrl: {}, jobs: [], cur: 0,
-                  fonts: new Map(), pick: null, at: {}, foundAt: {}, reached: 1 };
+                  fonts: new Map(), pick: null, at: {}, foundAt: {}, reached: 1, boxes: [], sel: -1 };
   const J = () => state.jobs[state.cur];
 
   // ---- steps -----------------------------------------------------------------------------------------------------
@@ -143,12 +143,14 @@
       c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
       c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
       URL.revokeObjectURL(url);
-      state.img = c;
+      state.orig = c;
+      state.bright = 0; $("bright").value = 0; $("brightTxt").textContent = "0";
+      state.img = levels(c, 0);
       state.jobs = []; state.cur = 0; state.reached = 1;
       const w = c.width, h = c.height;
       state.angle = 0; state.slant = false;
       state.rect = { x: w * 0.02, y: h * 0.02, w: w * 0.96, h: h * 0.96 };     // round it all until a line is found
-      state.quad = null;
+      state.quad = null; state.boxes = []; state.sel = -1;
       $("angle").value = 0;
       angleText();
       findTheLines();
@@ -158,6 +160,33 @@
     };
     im.onerror = () => alert("That file could not be read as a picture.");
     im.src = url;
+  }
+
+  /**
+   * The photo with its levels set by themselves (owner, 1 Dec: "adjust the levels or brightness, or should be done
+   * automatically"): a dull or faded photo spread out (its darkest 1% made black and its lightest 1% white), then
+   * the Brightness slider (-50 to 50) as a curve that lightens or darkens the middle tones only.
+   */
+  function levels(src, bright) {
+    const w = src.width, h = src.height, c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const g = c.getContext("2d");
+    g.drawImage(src, 0, 0);
+    const id = g.getImageData(0, 0, w, h), d = id.data, hist = new Float64Array(256);
+    for (let i = 0; i < d.length; i += 4) hist[(d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000 | 0]++;
+    const n = w * h;
+    let lo = 0, hi = 255, acc = 0;
+    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * 0.01) { lo = v; break; } }
+    acc = 0;
+    for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= n * 0.01) { hi = v; break; } }
+    // only a dull or faded photo is spread out: one that already runs from dark to light is left as it is (spread,
+    // a red sign's orange border was taken for ink); one tone all over is left too
+    if (hi - lo < 20 || hi - lo > 170) { lo = 0; hi = 255; }
+    const gamma = Math.pow(2, -bright / 50), map = new Uint8Array(256);
+    for (let v = 0; v < 256; v++) map[v] = Math.round(255 * Math.pow(Math.min(1, Math.max(0, (v - lo) / (hi - lo))), gamma));
+    for (let i = 0; i < d.length; i += 4) { d[i] = map[d[i]]; d[i + 1] = map[d[i + 1]]; d[i + 2] = map[d[i + 2]]; }
+    g.putImageData(id, 0, 0);
+    return c;
   }
 
   /** The built-in samples (samples/samples.json): signs made with known fonts, each with its box. */
@@ -175,12 +204,9 @@
       d.addEventListener("click", async () => {
         const blob = await (await fetch("samples/" + s.file)).blob();
         takeFile(blob, () => {
-          state.rect = { ...s.rect };
-          state.angle = s.angle;
-          state.autoDone = true;
-          $("angle").value = s.angle;
-          angleText();
-          $("angleNote").textContent = "The sample's box: press Next to read the letters.";
+          if (state.boxes.length) return;          // the lines found by themselves; else the sample's own box
+          state.boxes = [{ rect: { ...s.rect }, angle: s.angle, slant: false, quad: null }];
+          select(0);
         });
       });
       box.appendChild(d);
@@ -197,26 +223,69 @@
     c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
     const g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
     state.lines = FM.findLines(g, c.width, c.height).map(r => ({ x: r.x / k, y: r.y / k, w: r.w / k, h: r.h / k }));
-    $("linesNote").textContent = state.lines.length ? state.lines.length + (state.lines.length === 1 ? " line" : " lines") + " of lettering found." : "No lettering found by itself: drag the box round it.";
-    const n = state.lines.length;
-    $("readAllBtn").classList.toggle("hide", n < 2);
-    $("readAllBtn").textContent = "Match all " + n + " lines at once";
-    $("readBtn").textContent = n > 1 ? "Next: read the boxed line" : "Next: read the letters";
-    if (n) pickLine(0);
+    // a box for every line found, top to bottom, each straightened by itself (owner, 1 Dec: "It should always match
+    // all the lines"); none found: one box round the whole picture
+    state.boxes = state.lines.slice().sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2)).map(r => {
+      state.slant = false; state.quad = null; state.angle = 0; state.rect = { ...r };
+      return { rect: { ...r }, angle: findAngle(), slant: false, quad: null };
+    });
+    state.sel = -1;
+    if (state.boxes.length) select(0);
+    else { state.rect = { x: im.width * 0.02, y: im.height * 0.02, w: im.width * 0.96, h: im.height * 0.96 }; state.angle = 0; state.slant = false; state.quad = null; }
+    boxNote();
   }
 
-  /** A found line picked: the box round it, then straightened by itself. */
-  function pickLine(i) {
-    const r = state.lines[i];
-    state.slant = false; state.quad = null;
-    $("slantBtn").textContent = "Take out the slant (4 corners)";
-    state.angle = 0;
-    state.rect = { ...r };
-    const a = findAngle();
-    state.angle = a; $("angle").value = a; angleText();
-    $("angleNote").textContent = a ? (a > 0 ? "+" : "") + a + "\u00b0 (found by itself)" : "";
+  function boxNote() {
+    const n = state.boxes.length;
+    $("linesNote").textContent = n ? n + (n === 1 ? " line" : " lines") + " of lettering to match." : "No lettering found by itself: drag a box round it.";
+    $("readBtn").disabled = !n && !state.rect;
+  }
+
+  /** The box being changed put back in its place in the list. */
+  function keepBox() {
+    if (state.sel >= 0 && state.boxes[state.sel])
+      state.boxes[state.sel] = { rect: { ...state.rect }, angle: state.angle, slant: state.slant, quad: state.quad && state.quad.map(v => v.slice()) };
+  }
+
+  /** A box picked to change: its straighten and slant shown. */
+  function select(i) {
+    keepBox();
+    state.sel = i;
+    const b = state.boxes[i];
+    state.rect = { ...b.rect }; state.angle = b.angle; state.slant = b.slant; state.quad = b.quad && b.quad.map(v => v.slice());
+    $("angle").value = b.angle; angleText();
+    $("angleNote").textContent = b.angle ? (b.angle > 0 ? "+" : "") + b.angle + "\u00b0 (found by itself)" : "";
+    $("slantBtn").textContent = b.slant ? "Back to a plain box" : "Take out the slant (4 corners)";
     state.autoDone = true;
     drawBox();
+  }
+
+  /** A box taken away (owner, 1 Dec: "need a way to delete a ... rectangle"): a line found that isn't lettering. */
+  function deleteBox(i) {
+    keepBox();
+    state.boxes.splice(i, 1);
+    state.sel = -1;
+    if (state.boxes.length) select(Math.min(i, state.boxes.length - 1));
+    else { state.rect = null; drawBox(); }
+    boxNote();
+  }
+
+  /** A new box, in the middle of the photo (or where it was dragged), to be moved onto a line not found. */
+  function addBox(r) {
+    keepBox();
+    const im = state.img;
+    state.boxes.push({ rect: r || { x: im.width * 0.2, y: im.height * 0.4, w: im.width * 0.6, h: im.height * 0.2 }, angle: 0, slant: false, quad: null });
+    state.sel = -1;
+    select(state.boxes.length - 1);
+    state.autoDone = false;      // straightened by itself once it is moved onto the words
+    boxNote();
+  }
+
+  /** Where a box's x is drawn: just outside its top right corner. */
+  function crossAt(b) {
+    const q = corners(b), shown = $("boxCanvas").getBoundingClientRect().width || 900, k = 900 / shown;
+    const rr = 12 * k / (state.view || 1);
+    return { x: q[1][0] + rr * 0.3, y: q[1][1] - rr * 1.2, r: rr };
   }
 
   /** The box's four corners in the photo (top left, top right, bottom right, bottom left). */
@@ -235,12 +304,25 @@
     state.view = scale;
     const g = c.getContext("2d");
     g.drawImage(im, 0, 0, c.width, c.height);
-    (state.lines || []).forEach((r, i) => {
-      g.strokeStyle = "#2ecc71"; g.lineWidth = 2; g.setLineDash([4, 4]);
-      g.strokeRect(r.x * scale, r.y * scale, r.w * scale, r.h * scale);
-      g.setLineDash([]); g.fillStyle = "#2ecc71"; g.font = "bold 14px system-ui";
-      g.fillRect(r.x * scale, r.y * scale - 18, 20, 18); g.fillStyle = "#fff"; g.fillText(String(i + 1), r.x * scale + 5, r.y * scale - 4);
+    keepBox();
+    const shownW = c.getBoundingClientRect().width || c.width, px = c.width / shownW;
+    state.boxes.forEach((b, i) => {
+      const sel = i === state.sel, q = corners(b).map(([x, y]) => [x * scale, y * scale]);
+      if (!sel) {
+        g.strokeStyle = "#2ecc71"; g.lineWidth = 2 * px; g.setLineDash([5 * px, 4 * px]);
+        g.beginPath(); q.forEach(([x, y], k) => k ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.stroke();
+        g.setLineDash([]);
+      }
+      // its number, and its x to take it away
+      g.fillStyle = sel ? "#2f8cff" : "#2ecc71"; g.fillRect(q[0][0], q[0][1] - 18 * px, 20 * px, 18 * px);
+      g.fillStyle = "#fff"; g.font = "bold " + Math.round(14 * px) + "px system-ui"; g.fillText(String(i + 1), q[0][0] + 5 * px, q[0][1] - 4 * px);
+      const x = crossAt(b);
+      g.fillStyle = "#d93025"; g.beginPath(); g.arc(x.x * scale, x.y * scale, x.r * scale, 0, 7); g.fill();
+      g.strokeStyle = "#fff"; g.lineWidth = 2.2 * px; const d = x.r * scale * 0.45;
+      g.beginPath(); g.moveTo(x.x * scale - d, x.y * scale - d); g.lineTo(x.x * scale + d, x.y * scale + d);
+      g.moveTo(x.x * scale + d, x.y * scale - d); g.lineTo(x.x * scale - d, x.y * scale + d); g.stroke();
     });
+    if (state.sel < 0 || !state.rect) return;
     const q = corners().map(([x, y]) => [x * scale, y * scale]);
     g.fillStyle = "#2f8cff22"; g.strokeStyle = "#2f8cff"; g.lineWidth = 2; g.setLineDash([7, 5]);
     g.beginPath(); q.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.fill(); g.stroke();
@@ -257,22 +339,31 @@
       const r = c.getBoundingClientRect(), k = c.width / r.width;
       return [(e.clientX - r.left) * k / state.view, (e.clientY - r.top) * k / state.view];
     };
+    const inside = (qq, p) => { let ins = false; for (let a = 0, b = 3; a < 4; b = a++) { const [xa, ya] = qq[a], [xb, yb] = qq[b]; if ((ya > p[1]) !== (yb > p[1]) && p[0] < (xb - xa) * (p[1] - ya) / (yb - ya) + xa) ins = !ins; } return ins; };
     c.addEventListener("pointerdown", e => {
-      const r = c.getBoundingClientRect(), p = at(e), q = corners(), near = 22 * (c.width / (r.width || c.width)) / state.view;
-      const i = q.findIndex(([x, y]) => Math.hypot(x - p[0], y - p[1]) < near * 1.5);
-      if (i < 0 && state.lines) {
-        const inBox = (() => { const qq = corners(); let ins = false; for (let a = 0, b = 3; a < 4; b = a++) { const [xa, ya] = qq[a], [xb, yb] = qq[b]; if ((ya > p[1]) !== (yb > p[1]) && p[0] < (xb - xa) * (p[1] - ya) / (yb - ya) + xa) ins = !ins; } return ins; })();
-        const li = state.lines.findIndex(r => p[0] >= r.x && p[0] <= r.x + r.w && p[1] >= r.y && p[1] <= r.y + r.h);
-        if (li >= 0 && !inBox) { pickLine(li); return; }
-      }
+      keepBox();
+      const r = c.getBoundingClientRect(), p = at(e), near = 22 * (c.width / (r.width || c.width)) / state.view;
+      const xi = state.boxes.findIndex(b => { const x = crossAt(b); return Math.hypot(x.x - p[0], x.y - p[1]) < x.r * 1.3; });
+      if (xi >= 0) { deleteBox(xi); return; }
+      const has = state.sel >= 0 && state.rect;
+      const i = has ? corners().findIndex(([x, y]) => Math.hypot(x - p[0], y - p[1]) < near * 1.5) : -1;
       if (i >= 0) drag = { corner: i, from: p };
-      else drag = { move: true, from: p, rect: { ...state.rect }, quad: state.quad && state.quad.map(v => v.slice()) };
+      else if (has && inside(corners(), p)) drag = { move: true, from: p, rect: { ...state.rect }, quad: state.quad && state.quad.map(v => v.slice()) };
+      else {
+        const bi = state.boxes.findIndex(b => inside(corners(b), p));
+        if (bi >= 0) { select(bi); drag = { move: true, from: p, rect: { ...state.rect }, quad: null }; }
+        else drag = { draw: true, from: p };      // dragged on the photo: a new box
+      }
       c.setPointerCapture(e.pointerId);
     });
     c.addEventListener("pointermove", e => {
       if (!drag) return;
       const p = at(e), dx = p[0] - drag.from[0], dy = p[1] - drag.from[1];
-      if (drag.move) {
+      if (drag.draw) {
+        if (Math.abs(dx) < 8 / state.view && Math.abs(dy) < 8 / state.view) return;
+        const rr = { x: Math.min(p[0], drag.from[0]), y: Math.min(p[1], drag.from[1]), w: Math.abs(dx), h: Math.abs(dy) };
+        if (!drag.made) { addBox(rr); drag.made = true; } else state.rect = rr;
+      } else if (drag.move) {
         if (state.slant) state.quad = drag.quad.map(([x, y]) => [x + dx, y + dy]);
         else state.rect = { ...drag.rect, x: drag.rect.x + dx, y: drag.rect.y + dy };
       } else if (state.slant) {
@@ -288,7 +379,7 @@
       }
       drawBox();
     });
-    c.addEventListener("pointerup", () => { drag = null; });
+    c.addEventListener("pointerup", () => { drag = null; keepBox(); });
   }
 
   function angleText() { $("angleTxt").textContent = (+state.angle).toFixed(1).replace(".0", "") + "°"; }
@@ -357,33 +448,33 @@
     return { rect: { ...state.rect }, angle: state.angle, slant: state.slant, quad: state.quad && state.quad.map(v => v.slice()) };
   }
 
-  /** Next: the boxed line; a box round two or more lines is split into them, each matched by itself. */
-  function readBoxed() {
-    const box = jobOfBox(), c = takeLine(box);
+  /** Next: every box (owner, 1 Dec: "It should always match all the lines"), top to bottom. */
+  function readBoxes() {
+    keepBox();
+    const list = state.boxes.length ? state.boxes : state.rect ? [jobOfBox()] : [];
+    if (!list.length) return;
+    const jobs = [];
+    for (const b of list) jobs.push(...splitBox({ rect: { ...b.rect }, angle: b.angle, slant: b.slant, quad: b.quad && b.quad.map(v => v.slice()) }));
+    readJobs(jobs);
+  }
+
+  /** The box being changed alone (the tests). */
+  function readBoxed() { readJobs(splitBox(jobOfBox())); }
+
+  /** A box round two or more lines split into them, each matched by itself. */
+  function splitBox(box) {
+    const c = takeLine(box);
     const g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
     const bands = box.slant ? [] : FM.linesInBox(FM.inkMask(g, c.width, c.height), c.width, c.height);
-    if (!bands.length) { readJobs([box]); return; }
+    if (!bands.length) return [box];
     // each line its own box: the same width and turn, its rows of the box (and a little round them)
     const r = box.rect, k = r.h / c.height, a = box.angle * Math.PI / 180, cx = r.x + r.w / 2, cy = r.y + r.h / 2;
-    readJobs(bands.map(b => {
+    return bands.map(b => {
       const pad = (b.y1 - b.y0) * 0.15, y0 = Math.max(0, b.y0 - pad), y1 = Math.min(c.height, b.y1 + pad);
       const dy = ((y0 + y1) / 2 - c.height / 2) * k, hh = (y1 - y0) * k;
       const ncx = cx - dy * Math.sin(a), ncy = cy + dy * Math.cos(a);
       return { rect: { x: ncx - r.w / 2, y: ncy - hh / 2, w: r.w, h: hh }, angle: box.angle, slant: false, quad: null };
-    }));
-  }
-
-  /** Every line found, at once, each straightened by itself. */
-  function readAll() {
-    const keep = { rect: state.rect, angle: state.angle, slant: state.slant, quad: state.quad };
-    // top to bottom, as the sign reads
-    const jobs = state.lines.slice().sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2)).map(r => {
-      state.slant = false; state.quad = null; state.angle = 0; state.rect = { ...r };
-      state.angle = findAngle();
-      return jobOfBox();
     });
-    Object.assign(state, keep);
-    readJobs(jobs);
   }
 
   /** The line's picture made ready for the reader: the ink black on white, with a margin, the letters px pixels
@@ -1008,26 +1099,28 @@
   drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
   drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); takeFile(e.dataTransfer.files[0]); });
-  $("angle").addEventListener("input", e => { state.angle = +e.target.value; $("angleNote").textContent = ""; angleText(); drawBox(); });
+  $("angle").addEventListener("input", e => { if (!state.rect) return; state.angle = +e.target.value; $("angleNote").textContent = ""; angleText(); drawBox(); });
+  $("bright").addEventListener("input", e => {
+    state.bright = +e.target.value; $("brightTxt").textContent = (state.bright > 0 ? "+" : "") + state.bright;
+    state.img = levels(state.orig, state.bright); drawBox();
+  });
+  $("addBox").addEventListener("click", () => addBox());
   $("slantBtn").addEventListener("click", () => {
+    if (!state.rect || state.sel < 0) return;
     state.slant = !state.slant;
     if (state.slant) state.quad = corners().map(v => v.slice()); else state.quad = null;
     $("slantBtn").textContent = state.slant ? "Back to a plain box" : "Take out the slant (4 corners)";
     drawBox();
   });
   $("rotateBtn").addEventListener("click", () => {
-    const im = state.img, c = document.createElement("canvas");
-    c.width = im.height; c.height = im.width;
-    const g = c.getContext("2d");
-    g.translate(c.width, 0); g.rotate(Math.PI / 2); g.drawImage(im, 0, 0);
-    state.img = c;
-    state.rect = { x: c.width * 0.1, y: c.height * 0.35, w: c.width * 0.8, h: c.height * 0.3 };
+    const turn = im => { const c = document.createElement("canvas"); c.width = im.height; c.height = im.width;
+      const g = c.getContext("2d"); g.translate(c.width, 0); g.rotate(Math.PI / 2); g.drawImage(im, 0, 0); return c; };
+    state.orig = turn(state.orig); state.img = levels(state.orig, state.bright);
     state.angle = 0; $("angle").value = 0; angleText();
     findTheLines();
     drawBox();
   });
-  $("readBtn").addEventListener("click", readBoxed);
-  $("readAllBtn").addEventListener("click", readAll);
+  $("readBtn").addEventListener("click", readBoxes);
   $("words").addEventListener("input", countLetters);
   $("lineCanvas").addEventListener("click", letterAt);
   $("letterCh").addEventListener("input", () => {
@@ -1090,14 +1183,14 @@
   boxDrag();
   // straighten by itself once the box has been moved onto the words (after the first drag)
   $("boxCanvas").addEventListener("pointerup", () => {
-    if (state.slant || state.autoDone) return;
+    if (state.slant || state.autoDone || !state.rect) return;
     state.autoDone = true;
     const a = findAngle();
-    if (a) { state.angle = a; $("angle").value = a; angleText(); $("angleNote").textContent = (a > 0 ? "+" : "") + a + "° (found by itself)"; drawBox(); }
+    if (a) { state.angle = a; $("angle").value = a; angleText(); $("angleNote").textContent = (a > 0 ? "+" : "") + a + "° (found by itself)"; keepBox(); drawBox(); }
   });
 
   // for the tests: the page's parts
-  window.FontMatchPage = { state, takeLine, readBoxed, readAll, readJobs, jobOfBox, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf, goStep, startAgain };
+  window.FontMatchPage = { state, takeLine, readBoxed, readBoxes, readJobs, select, deleteBox, addBox, levels, jobOfBox, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf, goStep, startAgain };
 
   showSamples();
   try { state.pass = sessionStorage.getItem("fm_pass"); } catch (_) { }

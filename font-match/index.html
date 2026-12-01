@@ -100,15 +100,17 @@ a{color:var(--blue)}
     <div class="row">
       <div style="flex:3;min-width:300px"><canvas id="boxCanvas"></canvas></div>
       <div class="side">
-        <h2>Box the words</h2><p class="sub">The lines of lettering found are marked in green: click one to match it. Or drag the box round a line yourself (its corners to size it, inside it to move it).</p>
+        <h2>Box the words</h2><p class="sub">Each line of lettering found has a box, and every box is matched. Click a box to change it (its corners to size it, inside it to move it), its red x to take it away, or drag on the photo for a new one.</p>
         <div id="linesNote" style="font-size:13px;color:#2e7d4f;margin:-6px 0 12px"></div>
+        <button class="g" id="addBox" style="width:100%;margin:-4px 0 12px">Add a box</button>
+        <div class="slider"><span>Brightness</span><input type="range" id="bright" min="-50" max="50" step="1" value="0"><span id="brightTxt">0</span></div>
+        <div style="font-size:13px;color:#6b7486;margin:2px 0 10px">A dull or faded photo is spread out by itself; lighten or darken a dark one here.</div>
         <div class="slider"><span>Straighten</span><input type="range" id="angle" min="-30" max="30" step="0.5" value="0"><span id="angleTxt">0&deg;</span></div>
         <div style="font-size:13px;color:#6b7486;margin:2px 0 16px" id="angleNote"></div>
         <button class="g" id="rotateBtn" style="width:100%;margin-bottom:10px">Turn the photo a quarter &#8635;</button>
         <button class="g" id="slantBtn" style="width:100%">Take out the slant (4 corners)</button>
         <div style="font-size:13px;color:#6b7486;margin:8px 0 22px">For a sign photographed from the side: drag each corner of the box onto the corner of the lettering.</div>
         <button id="readBtn" style="width:100%">Next: read the letters</button>
-        <button class="g hide" id="readAllBtn" style="width:100%;margin-top:10px">Match every line at once</button>
         <div style="margin-top:10px"><button class="g" id="back1">&#8592; Another photo</button></div>
       </div>
     </div>
