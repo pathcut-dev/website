@@ -1173,13 +1173,9 @@
   $("signinBtn").addEventListener("click", signIn);
   $("password").addEventListener("keydown", e => { if (e.key === "Enter") signIn(); });
   $("chooseBtn").addEventListener("click", () => $("file").click());
-  $("cameraBtn").addEventListener("click", () => $("camera").click());
-  // Take a photo only on a phone or tablet (a touch screen, no mouse); a PC's browser would only open a file window
-  // (owner, 1 Dec: "should not be there on browser. just phone")
-  const phone = window.matchMedia && window.matchMedia("(pointer: coarse) and (hover: none)").matches;
-  $("cameraBtn").classList.toggle("hide", !phone);
+  // one button: a phone offers its camera, its photos and its files from it (owner, 1 Dec: "I think the iPhone
+  // automatically lets you choose a photo")
   $("file").addEventListener("change", e => takeFile(e.target.files[0]));
-  $("camera").addEventListener("change", e => takeFile(e.target.files[0]));
   const drop = $("drop");
   drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
