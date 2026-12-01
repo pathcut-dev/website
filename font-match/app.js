@@ -914,7 +914,30 @@
     const line = j.line, mask = j.mask, W = line.width, H = line.height;
     // only the part with the letters (and a little round it)
     const pad = Math.round(H * 0.05), ib = FM.inkBox(j.found);
-    const lx0 = Math.max(0, ib.x0 - pad), lx1 = Math.min(W, ib.x1 + pad), ly0 = Math.max(0, ib.y0 - pad), ly1 = Math.min(H, ib.y1 + pad);
+    let lx0 = Math.max(0, ib.x0 - pad), lx1 = Math.min(W, ib.x1 + pad), ly0 = Math.max(0, ib.y0 - pad), ly1 = Math.min(H, ib.y1 + pad);
+    // the font's letters, each over its own letter of the photo (scaled by the line's cap height); worked out first,
+    // so the picture is wide and tall enough for a font whose letters are bigger than the photo's (owner, 1 Dec:
+    // "Right edge clipped")
+    let place = [], letters = null, s = 1;
+    if (!j.whole) {
+      letters = drawnLetters(font, at, j.chars);
+      let sxy = 0, sxx = 0;
+      for (const p of j.photo) { const m = letters[p.ch]; if (m) { sxy += (p.y1 - p.y0) * m.h; sxx += m.h * m.h; } }
+      const capPx = sxx ? sxy / sxx : H * 0.7;
+      const H0 = f.glyphForCodePoint(72), cap = (H0 && H0.id && H0.path.bbox.maxY) || f.capHeight || f.unitsPerEm * 0.7;
+      s = capPx / cap;
+      for (const p of j.photo) {
+        const gl = f.glyphForCodePoint(p.ch.codePointAt(0));
+        if (!gl || !gl.id || !letters[p.ch]) continue;
+        const bb = gl.path.bbox;
+        // the letter's bottom on the photo letter's bottom, its left on the photo letter's left
+        const x = p.x0 - bb.minX * s, y = p.y1 + bb.minY * s;
+        place.push([gl, x, y]);
+        lx0 = Math.min(lx0, p.x0 - pad); lx1 = Math.max(lx1, p.x0 + (bb.maxX - bb.minX) * s + pad);
+        ly0 = Math.min(ly0, p.y1 - (bb.maxY - bb.minY) * s - pad); ly1 = Math.max(ly1, p.y1 + pad);
+      }
+    }
+    lx0 = Math.floor(lx0); ly0 = Math.floor(ly0); lx1 = Math.ceil(lx1); ly1 = Math.ceil(ly1);
     c.width = lx1 - lx0; c.height = ly1 - ly0;
     c.style.flex = "none"; c.style.height = "60px"; c.style.width = Math.round(60 * c.width / c.height) + "px"; c.style.maxWidth = "100%";
     const g = c.getContext("2d");
@@ -939,20 +962,8 @@
       g.setTransform(1, 0, 0, 1, 0, 0);
       return;
     }
-    // the font's letters, each over its own letter of the photo (scaled by the line's cap height)
-    const letters = drawnLetters(font, at, j.chars);
-    let sxy = 0, sxx = 0;
-    for (const p of j.photo) { const m = letters[p.ch]; if (m) { sxy += (p.y1 - p.y0) * m.h; sxx += m.h * m.h; } }
-    const capPx = sxx ? sxy / sxx : H * 0.7;
-    const H0 = f.glyphForCodePoint(72), cap = (H0 && H0.id && H0.path.bbox.maxY) || f.capHeight || f.unitsPerEm * 0.7;
-    const s = capPx / cap;
     g.fillStyle = "rgba(29,36,51,0.92)";
-    for (const p of j.photo) {
-      const gl = f.glyphForCodePoint(p.ch.codePointAt(0)), m = letters[p.ch];
-      if (!gl || !gl.id || !m) continue;
-      const bb = gl.path.bbox;
-      // the letter's bottom on the photo letter's bottom, its left on the photo letter's left
-      const x = p.x0 - bb.minX * s, y = p.y1 + bb.minY * s;
+    for (const [gl, x, y] of place) {
       g.setTransform(s, 0, 0, -s, x - lx0, y - ly0);
       g.beginPath(); gl.path.toFunction()(g); g.fill("nonzero");
     }
