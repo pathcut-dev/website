@@ -87,7 +87,7 @@
       if (!r.ok) {
         try { sessionStorage.removeItem("fm_pass"); } catch (_) { }
         show("signin");
-        $("signinMsg").textContent = r.message || "Please type a new code from your authenticator app.";
+        $("signinMsg").textContent = r.message || "Please type the password again.";
         return;
       }
       state.catalogUrl = r.catalog;
@@ -524,6 +524,12 @@
     const tries = [];
     for (const px of [70, 45, 100]) tries.push(await one(false, px));
     if (!tries.some(t => t.fits) && want) tries.push(await one(true, 80));
+    // nothing read as a line: read as one word (the reader returned nothing for a big condensed "DAREX" as a line)
+    if (!tries.some(t => t.text)) {
+      await w.setParameters({ tessedit_pageseg_mode: "8" });
+      for (const px of [70, 100, 45]) tries.push(await one(false, px));
+      await w.setParameters({ tessedit_pageseg_mode: "7" });
+    }
     const votes = new Map();
     for (const t of tries) {
       if (!t.text) continue;

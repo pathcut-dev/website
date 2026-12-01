@@ -121,6 +121,7 @@
       if (pw > ph * 3 && ph < L * 0.5 && pw > L) return false;            // a strip of a frame, a rule under the words
       if (edge && ph < L * 0.6 && pw > L * 1.2) return false;             // a frame's edge caught by the box
       if (edge && ph > L * 1.3) return false;                             // a frame's side
+      if ((p.y0 <= 1 || p.y1 >= h - 1) && ph < L * 0.5) return false;     // the cut-off top or foot of the line next to it
       if (pw < L * 0.1 && ph < L * 0.1) return false;                     // a speck
       if (pw < L * 0.06 && ph > L * 0.5) return false;                    // a hairline: the inside edge of a frame
       if (pw < L * 0.06 && ph < L * 0.3) return false;                    // a sliver (a full stop or comma is wider)
@@ -326,8 +327,10 @@
       const { list } = pieces(m, w, h);
       const cand = list.filter(p => {
         const pw = p.x1 - p.x0, ph = p.y1 - p.y0, fill = p.n / (pw * ph);
-        // letters as tall as most of the photo too (a word filling the picture: the owner's "alamy")
-        return ph > h * 0.012 && ph < h * 0.95 && pw < w * 0.6 && pw < ph * 4 && fill > 0.12 && fill < 0.95 && p.n > 20;
+        // letters as tall as most of the photo too (a word filling the picture: the owner's "alamy"); not a piece
+        // touching the photo's edge (the gray corners of a photo turned a little, a frame, the background)
+        return ph > h * 0.012 && ph < h * 0.95 && pw < w * 0.6 && pw < ph * 4 && fill > 0.12 && fill < 0.95 && p.n > 20 &&
+          p.x0 > 0 && p.y0 > 0 && p.x1 < w && p.y1 < h;
       }).sort((a, b) => a.x0 - b.x0);
       const used = new Array(cand.length).fill(false);
       for (let i = 0; i < cand.length; i++) {
@@ -337,31 +340,80 @@
         let last = cand[i];
         for (let j = i + 1; j < cand.length; j++) {
           if (used[j]) continue;
-          const q = cand[j], lh = Math.max(...line.map(p => p.y1 - p.y0)), qh = q.y1 - q.y0;
+          // the line's letter height: the middle of its pieces' (one tall piece doesn't let the next line join it)
+          const q = cand[j], hs = line.map(p => p.y1 - p.y0).sort((a, b) => a - b), lh = hs[hs.length >> 1], qh = q.y1 - q.y0;
           const lcy = (last.y0 + last.y1) / 2, qcy = (q.y0 + q.y1) / 2;
           if (q.x0 - last.x1 > lh * 1.3) continue;                   // too far along
           if (Math.abs(qcy - lcy) > lh * 0.45) continue;              // another line
           if (qh < lh * 0.3 || qh > lh * 2.2) continue;               // not the same size
+          // its foot on the line's foot, or its top level with a letter's (a p's top with an o's): a picture beside
+          // the words (a round badge by a name) sits on neither
+          const tol = Math.max(2, 0.12 * Math.min(qh, lh));
+          if (!line.some(p => Math.abs(p.y1 - q.y1) < tol || Math.abs(p.y0 - q.y0) < tol)) continue;
           line.push(q); used[j] = true; last = q;
         }
-        if (line.length < 3) continue;
+        // a piece right against either end that didn't line up (a script capital's flourish): taken in, when its
+        // middle is within the line's height and it is close, unlike a picture set apart from the words
+        for (let more = true; more;) {
+          more = false;
+          const hs = line.map(p => p.y1 - p.y0).sort((a, b) => a - b), lh = hs[hs.length >> 1];
+          const lx0 = Math.min(...line.map(p => p.x0)), lx1 = Math.max(...line.map(p => p.x1));
+          const ly0 = Math.min(...line.map(p => p.y0)), ly1 = Math.max(...line.map(p => p.y1));
+          for (let j = 0; j < cand.length; j++) {
+            if (used[j]) continue;
+            const q = cand[j], cy = (q.y0 + q.y1) / 2, qh = q.y1 - q.y0;
+            if (cy < ly0 || cy > ly1 || qh > lh * 2.2 || qh < lh * 0.3) continue;
+            if (Math.min(Math.abs(q.x1 - lx0), Math.abs(q.x0 - lx1)) > lh * 0.12 && !(q.x1 > lx0 && q.x0 < lx1)) continue;
+            line.push(q); used[j] = true; more = true;
+          }
+        }
+        // three letters or more; two will do when they are big (a two-letter name: the owner's "LG")
+        if (line.length < 3 && !(line.length === 2 && Math.min(...line.map(p => p.y1 - p.y0)) > h * 0.12)) continue;
         const x0 = Math.min(...line.map(p => p.x0)), x1 = Math.max(...line.map(p => p.x1));
         const y0 = Math.min(...line.map(p => p.y0)), y1 = Math.max(...line.map(p => p.y1));
-        const pad = (y1 - y0) * 0.18;
-        out.push({ x: x0 - pad, y: y0 - pad, w: x1 - x0 + pad * 2, h: y1 - y0 + pad * 2, n: line.length });
+        // more room below than above: a comma's or a g's tail (cut off at the box's foot it would be left out)
+        const pad = (y1 - y0) * 0.18, below = (y1 - y0) * 0.38;
+        out.push({ x: x0 - pad, y: y0 - pad, w: x1 - x0 + pad * 2, h: y1 - y0 + pad + below, n: line.length, ix0: x0, ix1: x1, iy0: y0, iy1: y1 });
+      }
+    }
+    // words of one line found as lines of their own (a script capital that broke the chain): side by side, a
+    // word's space apart, at the same height - one line
+    for (let joined = true; joined;) {
+      joined = false;
+      for (let i = 0; i < out.length && !joined; i++) for (let k = 0; k < out.length && !joined; k++) {
+        const a = out[i], b = out[k];
+        if (a === b || a.ix0 > b.ix0) continue;
+        const ah = a.iy1 - a.iy0, bh = b.iy1 - b.iy0, ov = Math.min(a.iy1, b.iy1) - Math.max(a.iy0, b.iy0);
+        if (ov < 0.6 * Math.min(ah, bh) || b.ix0 - a.ix1 > 0.9 * Math.min(ah, bh) || b.ix0 < a.ix0) continue;
+        const ix0 = a.ix0, ix1 = Math.max(a.ix1, b.ix1), iy0 = Math.min(a.iy0, b.iy0), iy1 = Math.max(a.iy1, b.iy1), hh = iy1 - iy0;
+        const pad = hh * 0.18, below = hh * 0.38;
+        out[i] = { x: ix0 - pad, y: iy0 - pad, w: ix1 - ix0 + pad * 2, h: hh + pad + below, n: a.n + b.n, ix0, ix1, iy0, iy1 };
+        out.splice(k, 1); joined = true;
       }
     }
     // the same line found twice (dark and light), or a line inside a bigger one: the one with more letters stays
     out.sort((a, b) => b.n * b.h - a.n * a.h);
     const keep = [];
     for (const r of out) {
+      // by the letters themselves, not the boxes' room round them (a box's room below reaches the next line)
       const over = keep.some(k => {
-        const ix = Math.max(0, Math.min(k.x + k.w, r.x + r.w) - Math.max(k.x, r.x)), iy = Math.max(0, Math.min(k.y + k.h, r.y + r.h) - Math.max(k.y, r.y));
-        return ix * iy > 0.4 * Math.min(k.w * k.h, r.w * r.h);
+        const ix = Math.max(0, Math.min(k.ix1, r.ix1) - Math.max(k.ix0, r.ix0)), iy = Math.max(0, Math.min(k.iy1, r.iy1) - Math.max(k.iy0, r.iy0));
+        return ix * iy > 0.4 * Math.min((k.ix1 - k.ix0) * (k.iy1 - k.iy0), (r.ix1 - r.ix0) * (r.iy1 - r.iy0));
       });
       if (!over) keep.push(r);
     }
-    return keep.slice(0, 8).map(r => ({ x: Math.max(0, r.x), y: Math.max(0, r.y), w: Math.min(w, r.w), h: Math.min(h, r.h) }));
+    // lines one over the other: their boxes meet halfway between the letters, not over the next line's (a box round
+    // BURGER took in the tops of BARN under it)
+    const list = keep.slice(0, 8);
+    for (const a of list) for (const b of list) {
+      if (a === b || a.iy1 > b.iy0) continue;                                   // a over b only
+      if (Math.min(a.x + a.w, b.x + b.w) <= Math.max(a.x, b.x)) continue;     // side by side: no matter
+      if (a.y + a.h <= b.y) continue;
+      const mid = (a.iy1 + b.iy0) / 2;
+      a.h = Math.min(a.h, mid - a.y);
+      const by1 = b.y + b.h; b.y = Math.max(b.y, mid); b.h = by1 - b.y;
+    }
+    return list.map(r => ({ x: Math.max(0, r.x), y: Math.max(0, r.y), w: Math.min(w, r.w), h: Math.min(h, r.h) }));
   }
 
   /**

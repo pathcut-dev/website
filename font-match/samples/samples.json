@@ -2,7 +2,7 @@
  {
   "file": "darex.jpg",
   "title": "Darex sign (block capitals)",
-  "words": "DRILL SHARPENER",
+  "words": "DAREX DRILL SHARPENER",
   "angle": -3,
   "rect": {
    "x": 481,
@@ -89,5 +89,57 @@
    "h": 177
   },
   "font": "Dancing Script"
+ },
+ {
+  "file": "burger-barn.jpg",
+  "title": "Two lines in a bun (rounded bold)",
+  "words": "BURGER BARN",
+  "angle": 0,
+  "rect": {
+   "x": 80,
+   "y": 300,
+   "w": 740,
+   "h": 360
+  },
+  "font": "Montserrat"
+ },
+ {
+  "file": "sounds-good.jpg",
+  "title": "Big letters and a slogan",
+  "words": "SK Sounds Good",
+  "angle": 0,
+  "rect": {
+   "x": 480,
+   "y": 160,
+   "w": 560,
+   "h": 450
+  },
+  "font": "Public Sans"
+ },
+ {
+  "file": "plumb.jpg",
+  "title": "One word filling the picture",
+  "words": "plumb",
+  "angle": 0,
+  "rect": {
+   "x": 20,
+   "y": 20,
+   "w": 1110,
+   "h": 680
+  },
+  "font": "Archivo"
+ },
+ {
+  "file": "miller-motors.jpg",
+  "title": "Worn metal sign in a frame",
+  "words": "MILLER MOTORS SPRINGFIELD, OHIO",
+  "angle": 0,
+  "rect": {
+   "x": 60,
+   "y": 40,
+   "w": 1260,
+   "h": 270
+  },
+  "font": "Oswald and League Spartan"
  }
 ]
