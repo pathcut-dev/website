@@ -334,6 +334,12 @@
       g.strokeStyle = "#fff"; g.lineWidth = 2.2 * px; const d = x.r * scale * 0.45;
       g.beginPath(); g.moveTo(x.x * scale - d, x.y * scale - d); g.lineTo(x.x * scale + d, x.y * scale + d);
       g.moveTo(x.x * scale + d, x.y * scale - d); g.lineTo(x.x * scale - d, x.y * scale + d); g.stroke();
+      // every box's corners can be dragged at once (owner, 2 Dec: "show the handles of both boxes at the same time")
+      if (!sel) {
+        const hs = Math.max(5, 7 * px);
+        g.strokeStyle = "#2ecc71"; g.lineWidth = 2 * px;
+        for (const [hx, hy] of q) { g.fillStyle = "#fff"; g.fillRect(hx - hs, hy - hs, hs * 2, hs * 2); g.strokeRect(hx - hs, hy - hs, hs * 2, hs * 2); }
+      }
     });
     if (state.sel < 0 || !state.rect) return;
     const q = corners().map(([x, y]) => [x * scale, y * scale]);
@@ -359,7 +365,15 @@
       const xi = state.boxes.findIndex(b => { const x = crossAt(b); return Math.hypot(x.x - p[0], x.y - p[1]) < x.r * 1.3; });
       if (xi >= 0) { deleteBox(xi); return; }
       const has = state.sel >= 0 && state.rect;
-      const i = has ? corners().findIndex(([x, y]) => Math.hypot(x - p[0], y - p[1]) < near * 1.5) : -1;
+      let i = has ? corners().findIndex(([x, y]) => Math.hypot(x - p[0], y - p[1]) < near * 1.5) : -1;
+      if (i < 0) {
+        // another box's corner: that box picked and its corner dragged
+        for (let bi = 0; bi < state.boxes.length && i < 0; bi++) {
+          if (bi === state.sel) continue;
+          const ci = corners(state.boxes[bi]).findIndex(([x, y]) => Math.hypot(x - p[0], y - p[1]) < near * 1.5);
+          if (ci >= 0) { select(bi); i = ci; }
+        }
+      }
       if (i >= 0) drag = { corner: i, from: p };
       else if (has && inside(corners(), p)) drag = { move: true, from: p, rect: { ...state.rect }, quad: state.quad && state.quad.map(v => v.slice()) };
       else {
@@ -697,15 +711,13 @@
     }
     state.jobs = jobs; state.cur = 0; state.reached = 3;
     show("s3");
-    showJob(0);
-    $("words").value = "";
+    buildLines();
     $("findBtn").disabled = true;
     for (let i = 0; i < jobs.length; i++) {
       $("readBusy").textContent = jobs.length > 1 ? "Reading line " + (i + 1) + " of " + jobs.length + "..." : "Reading the letters...";
       await readJob(jobs[i]);
-      if (i === state.cur) $("words").value = jobs[i].words;
-      lineTabs();
-      if (i === state.cur) countLetters();
+      jobs[i].el.words.value = jobs[i].words;
+      countLetters();
     }
     $("readBusy").textContent = "";
     countLetters();
@@ -719,37 +731,44 @@
     return { ok: want === n && n > 0, joined: n > 0 && want > 0 && n !== want, script: n > 0 && n < want, want, n };
   }
 
-  /** The lines' buttons over the letters (only when there are two or more). */
-  function lineTabs() {
-    const box = $("lineTabs");
+  /** Every line, one under the next (owner, 2 Dec: "show all the lines, one below the next, so you don't have to
+   *  switch between them"): its picture with a box on each letter, its words and how many letters were found. */
+  function buildLines() {
+    const box = $("lines");
     box.innerHTML = "";
-    box.classList.toggle("hide", state.jobs.length < 2);
+    $("letterEdit").classList.add("hide");
+    box.parentNode.insertBefore($("letterEdit"), box.nextSibling);
     state.jobs.forEach((j, i) => {
-      const b = document.createElement("button"), r = readyOf(j);
-      b.className = "g" + (i === state.cur ? " cur" : "");
-      b.textContent = "Line " + (i + 1) + (j.words ? ": " + j.words : "") + (r.ok || r.joined ? "  ✓" : "");
-      b.addEventListener("click", () => showJob(i));
-      box.appendChild(b);
+      const d = document.createElement("div");
+      d.className = "line3";
+      d.innerHTML = '<div class="lh"></div><canvas></canvas><div class="wr"><label style="margin:0">Words:</label><input><span class="ct"></span></div>';
+      d.querySelector(".lh").textContent = "Line " + (i + 1);
+      d.querySelector(".lh").classList.toggle("hide", state.jobs.length < 2);
+      j.el = { block: d, canvas: d.querySelector("canvas"), words: d.querySelector("input"), count: d.querySelector(".ct") };
+      j.el.words.value = j.words || "";
+      j.el.canvas.addEventListener("click", e => { if (state.cur !== i) { state.cur = i; state.picked = null; } letterAt(e); });
+      j.el.words.addEventListener("input", () => { state.cur = i; countLetters(); });
+      box.appendChild(d);
     });
+    countLetters();
   }
 
   function showJob(i) {
     state.cur = i; state.picked = null;
     $("letterEdit").classList.add("hide");
-    $("words").value = J().words || "";
-    lineTabs();
     countLetters();
   }
 
   /** A letter's box clicked: its letter can be changed, or the piece left out (a speck, a line, a mark). */
   function letterAt(e) {
-    const c = $("lineCanvas"), r = c.getBoundingClientRect(), k = c.width / r.width;
+    const c = J().el.canvas, r = c.getBoundingClientRect(), k = c.width / r.width;
     const x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k;
     const i = J().found.findIndex(f => x >= f.x0 - 2 && x <= f.x1 + 2 && y >= f.y0 - 2 && y <= f.y1 + 2);
     state.picked = i >= 0 ? i : null;
     $("letterEdit").classList.toggle("hide", i < 0);
+    J().el.block.appendChild($("letterEdit"));      // under the line clicked
     if (i < 0) { countLetters(); return; }
-    const chars = Array.from($("words").value.replace(/\s+/g, ""));
+    const chars = Array.from(J().el.words.value.replace(/\s+/g, ""));
     $("letterNo").textContent = "Letter " + (i + 1) + ":";
     $("letterCh").value = chars[i] || "";
     $("letterCh").focus(); $("letterCh").select();
@@ -758,46 +777,43 @@
 
   /** The words with the letter at i (spaces not counted) set to ch. */
   function setLetter(i, ch) {
-    const w = Array.from($("words").value);
+    const w = Array.from(J().el.words.value);
     let n = -1;
     for (let k = 0; k < w.length; k++) if (!/\s/.test(w[k]) && ++n === i) { w[k] = ch; break; }
     if (n < i) w.push(ch);
-    $("words").value = w.join("");
+    J().el.words.value = w.join("");
   }
 
-  function drawLine(unsure) {
-    const j = J(), src = j.line, c = $("lineCanvas");
+  function drawLine(j, unsure) {
+    const src = j.line, c = j.el.canvas;
     c.width = src.width; c.height = src.height;
     const g = c.getContext("2d");
     g.drawImage(src, 0, 0);
     g.lineWidth = Math.max(2, src.height / 90);
     j.found.forEach((f, i) => {
-      g.strokeStyle = i === state.picked ? "#ffd23f" : unsure.includes(i) ? "#ff5a5a" : "#3ca0ff";
+      g.strokeStyle = i === state.picked && j === J() ? "#ffd23f" : unsure.includes(i) ? "#ff5a5a" : "#3ca0ff";
       g.strokeRect(f.x0 - 1, f.y0 - 1, f.x1 - f.x0 + 2, f.y1 - f.y0 + 2);
     });
   }
 
   function countLetters() {
-    const j = J();
-    if (!j) return;
-    j.words = $("words").value;
+    for (const j of state.jobs) if (j.el) countLine(j);
+    const ready = state.jobs.filter(x => { const r = readyOf(x); return r.ok || r.joined; }).length;
+    $("findBtn").disabled = !ready;
+    $("findBtn").textContent = state.jobs.length > 1 ? "Find the fonts (" + ready + " of " + state.jobs.length + " lines)" : "Find the fonts";
+  }
+
+  function countLine(j) {
+    j.words = j.el.words.value;
     const unsure = [];
     j.conf.forEach((cf, i) => { if (cf < 60 && i < j.found.length) unsure.push(i); });
-    drawLine(unsure);
+    drawLine(j, unsure);
     const { ok, joined, script, want, n } = readyOf(j);
-    $("count").innerHTML = ok ? '<span class="good">&#10003; ' + n + " letters found</span>"
+    j.el.count.innerHTML = ok ? '<span class="good">&#10003; ' + n + " letters found</span>"
       : script ? '<span class="good">&#10003; joined letters (script): the whole line is compared</span>'
       : joined ? '<span class="warn">' + n + " pieces in the photo, " + want + " letters in the words: the whole line is compared (rougher). " +
                  "Leave out a piece that isn't a letter, or fix the words, for a letter-by-letter match.</span>"
       : '<span class="warn">No letters yet: type the words, or box the line again</span>';
-    const ready = state.jobs.filter(x => { const r = readyOf(x); return r.ok || r.joined; }).length;
-    $("findBtn").disabled = !ready;
-    $("findBtn").textContent = state.jobs.length > 1 ? "Find the fonts (" + ready + " of " + state.jobs.length + " lines)" : "Find the fonts";
-    const tabs = $("lineTabs").children;
-    if (tabs.length === state.jobs.length) state.jobs.forEach((x, i) => {
-      const r = readyOf(x);
-      tabs[i].textContent = "Line " + (i + 1) + (x.words ? ": " + x.words : "") + (r.ok || r.joined ? "  ✓" : "");
-    });
   }
 
   // ---- 4: the closest fonts --------------------------------------------------------------------------------------
@@ -888,9 +904,39 @@
         kept.push(r);
       }
       j.results = kept.slice(0, 10);
+      j.cands = kept.slice(0, 12);
+    }
+    state.together = null; state.togetherShown = 7;
+    if (jobs.length > 1) {
+      if ($("rankBusy").firstChild) $("rankBusy").firstChild.textContent = "Trying the closest fonts on all the lines together...";
+      await together(jobs);
     }
     $("rankBusy").innerHTML = "";
     await showAll();
+  }
+
+  /**
+   * All the lines in one font (owner, 2 Dec: "an option for guess initially that all boxes use the same font"; and
+   * "Nunito is a better match for BURGER, as it has bigger G, as shown in the KING match"): each line's closest fonts
+   * tried on every line, a variable font's settings closed in on for all of them together, ranked by the lines'
+   * average. Kept in state.together; shown while "All lines in one font" is ticked.
+   */
+  async function together(jobs) {
+    const seen = new Map();
+    for (const j of jobs) for (const r of j.cands || []) if (!seen.has(r.entry.family)) seen.set(r.entry.family, r);
+    const out = [];
+    for (const r of seen.values()) {
+      try {
+        const font = await fontOf(r.entry), start = { ...(r.at || r.entry.at || {}) };
+        const avg = at => jobs.reduce((a, j) => a + j.score(font, at), 0) / jobs.length;
+        let at = start, score = avg(start);
+        if (r.entry.axes) { const best = FM.closeIn(usableAxes(font), start, avg, 3); at = best.at; score = best.score; }
+        out.push({ entry: r.entry, at, score, each: jobs.map(j => j.score(font, at)) });
+      } catch (e) { /* a font that can't be read: left out */ }
+      await new Promise(res => setTimeout(res, 0));
+    }
+    out.sort((a, b) => b.score - a.score);
+    state.together = out.slice(0, 10);
   }
 
   /** A font file, read once (fontkit reads WOFF2 and every setting of a variable font). */
@@ -1007,6 +1053,35 @@
     const jobs = state.jobs.filter(j => j.results);
     $("photoSide").classList.toggle("hide", jobs.length > 1);
     if (jobs.length === 1) drawSmall(jobs[0]);
+    $("togetherBox").classList.toggle("hide", jobs.length < 2 || !state.together);
+    if (jobs.length > 1 && state.together && $("together").checked) {
+      // one list: each font over every line, the lines' average first, each line's own under its name
+      const block = document.createElement("div");
+      block.className = "lineblock";
+      list.appendChild(block);
+      for (let i = 0; i < Math.min(state.together.length, state.togetherShown || 7); i++) {
+        const r = state.together[i], d = document.createElement("div");
+        d.className = "res" + (i === 0 ? " sel" : "");
+        d.innerHTML = '<div class="n">' + (i + 1) + '</div><div class="nm"><b></b><span style="color:#5b6477"></span><br><span class="' +
+          (r.score >= 85 ? "good" : "warn") + '">' + r.score.toFixed(0) + '% alike</span><br><span style="font-size:12px;color:#6b7486"></span></div><div class="stack" style="display:flex;flex-direction:column;gap:6px;flex:1;min-width:0"></div>';
+        d.querySelector("b").textContent = r.entry.family;
+        d.querySelector("span").textContent = settingsText(r);
+        d.querySelectorAll("span")[2].textContent = "Lines: " + r.each.map(x => x.toFixed(0) + "%").join(", ");
+        d.addEventListener("click", () => pick(r, jobs[0], jobs));
+        block.appendChild(d);
+        for (const j of jobs) {
+          const c = document.createElement("canvas");
+          d.querySelector(".stack").appendChild(c);
+          try { await drawOver(c, r, j); } catch (e) { console.warn("overlay", r.entry.family, e && e.message); }
+        }
+      }
+      const more = document.createElement("a");
+      more.href = "#"; more.className = "more"; more.textContent = "Show 3 more...";
+      more.classList.toggle("hide", (state.togetherShown || 7) >= state.together.length);
+      more.addEventListener("click", e => { e.preventDefault(); state.togetherShown = 10; showAll(); });
+      block.appendChild(more);
+      return;
+    }
     for (const j of jobs) {
       const block = document.createElement("div");
       block.className = "lineblock";
@@ -1138,7 +1213,7 @@
 
   // ---- the picked font and the PDF -------------------------------------------------------------------------------
 
-  async function pick(r, j) {
+  async function pick(r, j, all) {
     state.pick = r; state.pickJob = j;
     const font = await fontOf(r.entry);
     state.font = font;
@@ -1147,7 +1222,7 @@
     $("pickName").textContent = r.entry.family;
     $("pickScore").textContent = r.score.toFixed(0) + "% alike";
     $("pickLink").href = "https://fonts.google.com/specimen/" + encodeURIComponent(r.entry.family).replace(/%20/g, "+");
-    $("make").value = j.words;
+    $("make").value = all ? all.map(x => x.words).join(" ") : j.words;
     makeSliders();
     show("s5");
     preview();
@@ -1353,8 +1428,6 @@
     drawBox();
   });
   $("readBtn").addEventListener("click", readBoxes);
-  $("words").addEventListener("input", countLetters);
-  $("lineCanvas").addEventListener("click", letterAt);
   $("letterCh").addEventListener("input", () => {
     if (state.picked == null || !$("letterCh").value) return;
     setLetter(state.picked, $("letterCh").value);
@@ -1365,11 +1438,11 @@
     const i = state.picked;
     J().found.splice(i, 1);
     // its letter goes from the words too when the words had one for every piece
-    const chars = Array.from($("words").value.replace(/\s+/g, ""));
+    const chars = Array.from(J().el.words.value.replace(/\s+/g, ""));
     if (chars.length === J().found.length + 1) {
-      const w = Array.from($("words").value); let n = -1;
+      const w = Array.from(J().el.words.value); let n = -1;
       for (let k = 0; k < w.length; k++) if (!/\s/.test(w[k]) && ++n === i) { w.splice(k, 1); break; }
-      $("words").value = w.join("");
+      J().el.words.value = w.join("");
     }
     J().conf.splice(i, 1);
     state.picked = null;
@@ -1378,11 +1451,12 @@
   });
   $("findBtn").addEventListener("click", findFonts);
   $("kind").addEventListener("change", findFonts);
+  $("together").addEventListener("change", () => { state.togetherShown = 7; showAll(); });
   let ownTimer = null;
   for (const r of document.querySelectorAll("input[name=showWords]")) r.addEventListener("change", () => {
     const own = r.value === "own" && r.checked;
     $("ownWords").classList.toggle("hide", !own);
-    if (own && !$("ownWords").value) $("ownWords").value = $("words").value;
+    if (own && !$("ownWords").value) $("ownWords").value = (state.jobs[0] && state.jobs[0].words) || "";
     if (own) $("ownWords").focus();
     showAll();
   });

@@ -26,6 +26,9 @@ body{margin:0;background:#fff;font-family:system-ui,-apple-system,"Segoe UI",Rob
 #lineTabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}#lineTabs button{padding:7px 12px;font-size:14px}#lineTabs button.cur{background:var(--blue);color:#fff}
 .lineblock{margin-bottom:22px}.linehead{display:flex;align-items:center;gap:12px;margin-bottom:8px;font-size:15px}
 .linehead canvas{height:44px;max-width:60%;border-radius:4px;background:#141414}.more{font-size:14px}
+.line3{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px}.line3 .lh{font-size:13px;color:#6b7486;font-weight:700;margin-bottom:6px}
+.line3 canvas{cursor:pointer;max-width:100%;max-height:170px;background:#141414;border-radius:4px;display:block}
+.line3 .wr{display:flex;align-items:center;gap:12px;margin-top:8px;flex-wrap:wrap}.line3 .wr input{flex:1;min-width:200px;font-size:19px;letter-spacing:2px}.line3 .ct{font-size:14px}
 main{padding:20px;max-width:1240px;margin:0 auto}
 h2{margin:0 0 6px 0;font-size:22px}.sub{color:var(--sub);margin:0 0 14px 0;font-size:15px}
 button{font:inherit;cursor:pointer;border-radius:6px;padding:10px 18px;font-weight:700;font-size:15px;border:1.5px solid var(--blue);background:var(--blue);color:#fff}
@@ -54,7 +57,7 @@ label{font-size:14px;display:block;margin-bottom:5px}
 .pdfbox{background:#f3f4f6;border:1px solid #d6dbe3;min-height:300px;display:flex;align-items:center;justify-content:center;padding:16px}
 #pdfCanvas{background:#fff;box-shadow:0 2px 8px #0002;max-width:100%}
 .sample{width:170px;cursor:pointer;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff;font-size:12px}
-.sample:hover{border-color:var(--blue)}.sample img{width:100%;display:block;aspect-ratio:16/10;object-fit:cover}.sample div{padding:6px 8px}
+.sample:hover{border-color:var(--blue)}.sample img{width:100%;display:block;aspect-ratio:16/10;object-fit:contain;background:#fff;padding:6px}.sample div{padding:6px 8px}
 .axes{border:1px solid var(--line);border-radius:7px;padding:8px 12px 4px;margin-bottom:12px;background:#f9fafc}
 a{color:var(--blue)}
 </style>
@@ -90,7 +93,7 @@ a{color:var(--blue)}
       <input type="file" id="file" accept="image/*" class="hide">
     </div>
     <div style="margin-top:18px;font-size:15px;font-weight:700">Or try a sample</div>
-    <div style="font-size:13px;color:#6b7486;margin:2px 0 8px">Signs made with known Google fonts, to try the page: the box is already round the words.</div>
+    <div style="font-size:13px;color:#6b7486;margin:2px 0 8px">Real logos, to try the page: the boxes are already round the words.</div>
     <div id="samples" style="display:flex;gap:12px;flex-wrap:wrap"></div>
     <div class="busy" id="fontsBusy"></div>
   </section>
@@ -119,8 +122,7 @@ a{color:var(--blue)}
   <!-- 3 check the letters -->
   <section id="s3" class="hide">
     <h2>Check the letters</h2><p class="sub">The page read these words. Each letter it found has a box (red: a letter it isn't sure of); fix any letter read wrong.</p>
-    <div id="lineTabs" class="hide"></div>
-    <canvas id="lineCanvas" style="cursor:pointer"></canvas>
+    <div id="lines"></div>
     <div id="letterEdit" class="hide" style="display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap;font-size:14px">
       <span id="letterNo"></span><input id="letterCh" maxlength="1" style="width:56px;text-align:center;font-size:20px">
       <button class="g" id="letterOut">Leave this piece out</button><span style="color:#6b7486">(a speck, a line or a mark that isn't a letter)</span>
@@ -128,9 +130,6 @@ a{color:var(--blue)}
     <div style="font-size:13px;color:#6b7486;margin-top:6px">Click a letter's box to change the letter, or to leave out a piece that isn't one.</div>
     <div class="busy" id="readBusy"></div>
     <div style="display:flex;align-items:center;gap:14px;margin-top:16px;flex-wrap:wrap">
-      <label for="words" style="margin:0">Words:</label>
-      <input id="words" style="flex:1;min-width:240px;font-size:20px;letter-spacing:2px">
-      <span id="count" style="font-size:14px"></span>
       <button id="findBtn">Find the fonts</button>
     </div>
     <div style="margin-top:12px"><button class="g" id="back2">&#8592; Box the words again</button></div>
@@ -147,6 +146,8 @@ a{color:var(--blue)}
         <label style="font-size:14px"><input type="radio" name="showWords" value="photo" checked style="width:auto"> Over the photo's words</label>
         <label style="font-size:14px"><input type="radio" name="showWords" value="own" style="width:auto"> In my own words</label>
         <input id="ownWords" placeholder="Type your words" class="hide" style="width:100%;margin-top:4px">
+        <div id="togetherBox" class="hide" style="margin:16px 0 0"><label style="font-size:14px"><input type="checkbox" id="together" checked style="width:auto"> All lines in one font</label>
+          <div style="font-size:12px;color:#6b7486">The fonts closest for all the lines together; untick for a list for each line.</div></div>
         <div style="font-size:13px;color:#6b7486;margin:16px 0 5px">Only</div>
         <select id="kind" style="width:100%"><option value="">All kinds of font</option><option value="sans-serif">Sans serif</option><option value="serif">Serif</option>
           <option value="display">Display</option><option value="handwriting">Script and handwriting</option><option value="monospace">One width (typewriter)</option></select>
