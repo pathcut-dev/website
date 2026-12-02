@@ -204,12 +204,21 @@
       d.querySelector("img").src = "samples/" + s.file;
       d.querySelector("b").textContent = s.title;
       // a real sign or logo (near): not made with a Google font - the closest ones found
-      d.querySelector("span").textContent = (s.near ? "Closest Google fonts: " : "Made with ") + s.font.replace(" and ", ", ");
+      d.querySelector("span").textContent = s.font ? (s.near ? "Closest Google fonts: " : "Made with ") + s.font.replace(/ and /g, ", ") : "";
       d.addEventListener("click", async () => {
         const blob = await (await fetch("samples/" + s.file)).blob();
         takeFile(blob, () => {
+          // a sample's own boxes, one for each line (a logo whose lines can't all be found by themselves: FedEx's two
+          // colors, YouTube's You and Tube, the USPS eagle beside its words), drawn on the picture as made
+          if (s.boxes) {
+            const k = state.img.width / (s.w || state.img.width);
+            state.boxes = s.boxes.map(r => ({ rect: { x: r.x * k, y: r.y * k, w: r.w * k, h: r.h * k }, angle: 0, slant: false, quad: null }));
+            state.sel = -1; select(0); boxNote();
+            return;
+          }
           if (state.boxes.length) return;          // the lines found by themselves; else the sample's own box
-          state.boxes = [{ rect: { ...s.rect }, angle: s.angle, slant: false, quad: null }];
+          const k = state.img.width / (s.w || state.img.width);
+          state.boxes = [{ rect: { x: s.rect.x * k, y: s.rect.y * k, w: s.rect.w * k, h: s.rect.h * k }, angle: s.angle || 0, slant: false, quad: null }];
           select(0);
         });
       });
@@ -515,11 +524,15 @@
     const one = async (raw, px) => {
       try {
         const r = await w.recognize(forReader(j, raw, px));
+        // where each letter read sits, back in the line's own pixels (the picture was the line at k times, with a
+        // margin of 24): a piece with no letter read over it is a mark, not a letter
+        const ib = FM.inkBox(j.found), k = j.found.length ? px / Math.max(8, ib.y1 - ib.y0) : 1;
         // only letters, figures and a few marks: what the reader makes of a frame or a scratch (~ | _) goes
         const syms = (r.data.symbols || []).filter(s => /^[A-Za-z0-9&.,'!?-]$/.test(s.text));
         const text = (r.data.text || "").replace(/[^A-Za-z0-9&.,'!?\-\s]/g, "").replace(/\s+/g, " ").trim(), conf = syms.map(s => s.confidence);
         const n = text.replace(/\s+/g, "").length, mean = conf.length ? conf.reduce((a, b) => a + b, 0) / conf.length : 0;
-        return { text, conf, fits: n === want && n > 0, mean };
+        const spans = syms.filter(s => /[A-Za-z0-9&]/.test(s.text) && s.bbox).map(s => [(s.bbox.x0 - 24) / k, (s.bbox.x1 - 24) / k]);
+        return { text, conf, fits: n === want && n > 0, mean, spans };
       } catch (_) { return { text: "", conf: [], fits: false, mean: 0 }; }
     };
     // the ink read with the letters at three sizes (one size alone reads some letters wrong: "Happy Bothday" at
@@ -541,9 +554,135 @@
       v.n++; v.mean = Math.max(v.mean, t.mean); if (t.mean >= v.t.mean) v.t = t;
       votes.set(t.text, v);
     }
-    const best = Array.from(votes.values()).sort((a, b) => (b.t.fits - a.t.fits) || (b.n - a.n) || (b.mean - a.mean))[0];
+    // a letter for every piece first; then the surest, a reading found at more sizes counting a little ("SCANS" twice
+    // at 96-97 against "sears" once at 99: sears; "Bothday" once at 97 against "Birthday" twice at 99: Birthday)
+    const best = Array.from(votes.values()).sort((a, b) => (b.t.fits - a.t.fits) || ((b.mean + 1.5 * (b.n - 1)) - (a.mean + 1.5 * (a.n - 1))))[0];
     if (!best) { j.words = ""; j.conf = []; return; }
-    j.words = best.t.text; j.conf = best.t.conf;
+    j.words = best.t.text; j.conf = best.t.conf; j.spans = best.t.spans || [];
+    // more pieces than letters: the everyday fonts' letters wanted (the fonts file is usually in by now)
+    if (j.found.length > j.words.replace(/\s+/g, "").length && !refCache && state.catalog)
+      for (const k of ["sans-serif", "serif", "display"]) if (state.binsUrl[k]) state.bins[k] = await loadBin(k);
+    dropMarks(j);
+    smallLetters(j);
+  }
+
+  /** A capital read where the photo's letter is only as tall as the small letters beside it (s, c, o, v, w, x, z, u
+   *  look the same both ways but for their size: the reader made "sears" "Sears"): made small. */
+  function smallLetters(j) {
+    const chars = Array.from(j.words), idx = [];
+    chars.forEach((c, i) => { if (!/\s/.test(c)) idx.push(i); });
+    if (idx.length !== j.found.length) return;
+    const small = idx.filter(i => /[acemnorsuvwxz]/.test(chars[i])).map(i => j.found[idx.indexOf(i)]);
+    if (!small.length) return;
+    const xh = small.map(p => p.y1 - p.y0).sort((a, b) => a - b)[small.length >> 1];
+    idx.forEach((ci, k) => {
+      const p = j.found[k];
+      if (/[COSUVWXZ]/.test(chars[ci]) && Math.abs((p.y1 - p.y0) - xh) < xh * 0.12) chars[ci] = chars[ci].toLowerCase();
+    });
+    j.words = chars.join("");
+  }
+
+  let refCache = null;
+  /** A few everyday fonts' letters from the fonts file (for telling a letter from a mark), once the file is in. */
+  function refFonts() {
+    if (refCache) return refCache;
+    if (!state.catalog) return [];
+    const names = ["Roboto", "Open Sans", "Montserrat", "Lato", "Oswald", "Merriweather", "Playfair Display", "Poppins", "Anton", "Archivo", "Noto Serif", "Bebas Neue"];
+    const out = [];
+    for (const e of state.catalog.fonts) {
+      const bytes = state.bins[e.bin];
+      if (!names.includes(e.family) || !(bytes instanceof Uint8Array)) continue;
+      out.push(FM.readFont(state.catalog, bytes, e));
+    }
+    if (out.length >= 6) refCache = out;
+    return out;
+  }
+
+  /** Pieces at either end of the line standing well apart from the letters, when there are more pieces than letters
+   *  read: a star, a bullet, a (R) (owner, 2 Dec: the stars either side of a sign's MAIL were read as X and x) - left
+   *  out of the letters and of the words. */
+  function dropMarks(j) {
+    const tidy = t => t.replace(/^[^A-Za-z0-9&]+|[^A-Za-z0-9&.!?]+$/g, "");
+    const want = () => tidy(j.words).replace(/\s+/g, "").length;
+    j.words = tidy(j.words);
+    // a small mark up high at the end (a (R) or TM, read as "." or "&" or not at all): out, and its letter too
+    for (let more = j.found.length >= 3; more;) {
+      more = false;
+      const f = j.found, last = f[f.length - 1], hs = f.map(p => p.y1 - p.y0).sort((a, b) => a - b), L = hs[hs.length >> 1];
+      const foot = f.slice(0, -1).map(p => p.y1).sort((a, b) => a - b)[(f.length - 1) >> 1];
+      const lh = last.y1 - last.y0, endCh = j.words.trim().slice(-1);
+      // up high and small, or read as a full stop too big for one, or as an & too small for one
+      if ((lh < L * 0.55 && last.y1 < foot - L * 0.35) || (/[.,]/.test(endCh) && lh > L * 0.3 && lh < L * 0.7) ||
+          (endCh === "&" && lh < L * 0.6)) {
+        f.pop(); j.conf.splice(f.length, 1);
+        const chars = j.words.replace(/\s+/g, "");
+        if (chars.length > f.length && /[^A-Za-z0-9]$/.test(j.words)) j.words = j.words.slice(0, -1).trim();
+        more = f.length >= 3;
+      }
+    }
+    // a piece no letter read is over (a star either side of MAIL, a badge): out, while there are more pieces than
+    // letters read
+    if (j.found.length > want() && j.spans && j.spans.length >= want() && want() > 0) {
+      const over = f => j.spans.some(([a, b]) => Math.min(b, f.x1) - Math.max(a, f.x0) > 0.3 * Math.min(b - a, f.x1 - f.x0));
+      const keep = j.found.map(over);
+      if (keep.filter(Boolean).length >= want()) {
+        j.conf = j.conf.filter((_, i) => keep[i] !== false || i >= keep.length);
+        j.found = j.found.filter((_, i) => keep[i]);
+      }
+    }
+    // a lone character at either end that its piece looks nothing like (a star read as x or X): the piece and the
+    // character go (a real letter is within about 0.35 of the same letter in one of the everyday fonts)
+    const refs0 = refFonts();
+    for (let more = refs0.length > 0; more;) {
+      more = false;
+      const parts = j.words.trim().split(/\s+/), f = j.found;
+      if (parts.length < 2 || f.length !== parts.join("").length) break;
+      for (const end of ["first", "last"]) {
+        const tok = end === "first" ? parts[0] : parts[parts.length - 1];
+        if (tok.length !== 1 || !/[A-Za-z]/.test(tok)) continue;
+        const p = end === "first" ? f[0] : f[f.length - 1];
+        let best = 1;
+        for (const r of refs0) for (const c of [tok, tok.toUpperCase(), tok.toLowerCase()]) if (r[c]) best = Math.min(best, FM.shapeOff(p.bits, r[c].bits));
+        if (window.FM_DEBUG) console.log("LONE", tok, best.toFixed(3));
+        if (best > 0.45) {
+          if (end === "first") { f.shift(); j.conf.shift(); parts.shift(); } else { f.pop(); j.conf.pop(); parts.pop(); }
+          j.words = parts.join(" ");
+          more = true;
+          break;
+        }
+      }
+    }
+    // still more pieces than letters: an end piece goes, the one that looks less like the letter read there (the
+    // same letter in a few everyday fonts: a star is like no L)
+    const refs = refFonts();
+    while (j.found.length > want() && j.found.length >= 3 && refs.length) {
+      const chars = Array.from(j.words.replace(/\s+/g, "")), f = j.found;
+      const unlike = list => {
+        let sum = 0, n = 0;
+        list.forEach((p, i) => { const ch = chars[i]; if (!ch) return; let best = 1;
+          for (const r of refs) if (r[ch]) best = Math.min(best, FM.shapeOff(p.bits, r[ch].bits));
+          sum += best; n++; });
+        return n ? sum / n : 1;
+      };
+      const dropFirst = unlike(f.slice(1, 1 + chars.length)), dropLast = unlike(f.slice(0, chars.length));
+      if (dropFirst <= dropLast) { f.shift(); j.conf.shift(); } else { f.pop(); j.conf.pop(); }
+    }
+    while (j.found.length > want() && j.found.length >= 3) {
+      const f = j.found, gaps = [];
+      for (let i = 1; i < f.length; i++) gaps.push(f[i].x0 - f[i - 1].x1);
+      const sorted = gaps.slice().sort((a, b) => a - b), mid = Math.max(1, sorted[sorted.length >> 1]);
+      const first = gaps[0], last = gaps[gaps.length - 1];
+      if (Math.max(first, last) < mid * 2.2) break;
+      if (first >= last) { f.shift(); j.conf.shift(); } else { f.pop(); j.conf.pop(); }
+      // the reader's guess for the mark (X, x, *) goes from the words too, when there was one
+      const w = j.words.trim();
+      if (w.replace(/\s+/g, "").length > f.length) {
+        const parts = w.split(/\s+/);
+        if (first >= last && parts.length > 1 && parts[0].length === 1) parts.shift();
+        else if (first < last && parts.length > 1 && parts[parts.length - 1].length === 1) parts.pop();
+        j.words = parts.join(" ");
+      }
+    }
   }
 
   async function readJobs(jobs) {

@@ -115,7 +115,9 @@
     const tall = list.map(p => p.y1 - p.y0).sort((a, b) => b - a);
     const big = tall.length ? tall[Math.min(tall.length - 1, Math.floor(tall.length * 0.25))] : h;
     let keep = list.filter(p => p.n > 12 && (p.y1 - p.y0) > big * 0.08 &&
-      !(p.x1 - p.x0 > w * 0.9 || (p.y1 - p.y0 > h * 0.96 && p.x1 - p.x0 > (p.y1 - p.y0) * 2)));
+      // a frame round the line: wide and hollow, or edge to edge (not letters that touch: FedEx is one piece)
+      !((p.x1 - p.x0 > w * 0.9 && (p.n / ((p.x1 - p.x0) * (p.y1 - p.y0)) < 0.2 || (p.x0 <= 1 && p.x1 >= w - 1))) ||
+        (p.y1 - p.y0 > h * 0.96 && p.x1 - p.x0 > (p.y1 - p.y0) * 2)));
     // the letters' height: the middle of the tall pieces' (specks and scratches don't count)
     const maxH = Math.max(0, ...keep.map(p => p.y1 - p.y0));
     const tallH = keep.map(p => p.y1 - p.y0).filter(x => x >= maxH * 0.4).sort((a, b) => a - b);
@@ -254,13 +256,34 @@
     return Math.max(0, Math.round((1 - off) * 1000) / 10);
   }
 
+  /**
+   * Fonts that are not letters (owner, 2 Dec: "WHATS WITH THIS MATCH? ODD SHAPES" - Linefont, Redacted Script, Badeen
+   * Display, Bitcount, Monofett first for a sign's MAIL): left out of the matches. By name: line graphs, redaction
+   * bars and scribbles, barcodes, symbols, knitting charts, and dot and pixel fonts; and any font whose letters all
+   * look alike (a box, a bar, a blob for every letter: Flow, Badeen Display, Monofett), measured from the fonts file.
+   */
+  const NOT_LETTERS = /^(Linefont|Redacted( Script)?|Flow (Block|Circular|Rounded)|Bitcount.*|Libre Barcode.*|.* Charted|Yarndings.*|Material Symbols.*|Noto Sans Symbols.*|Coral Pixels|Rubik Pixels|Doto|DotGothic16|Raleway Dots|Edu AU VIC WA NT Dots|Silkscreen|Tiny5|Micro 5|Pixelify Sans|Sixtyfour.*|Workbench|Handjet|Jersey \d+)$/;
+  const LOOK_LETTERS = "ABCDEFGHKMNORSTUXZaegmnorsx".split("");
+  const letterish = new Map();
+  function isLetterFont(cat, bins, e) {
+    if (NOT_LETTERS.test(e.family)) return false;
+    if (letterish.has(e.family)) return letterish.get(e.family);
+    // how unlike its letters are to each other (0: all the same shape); real fonts 0.3 or more (Anton 0.34)
+    const f = readFont(cat, bins[e.bin], e), got = LOOK_LETTERS.map(c => f[c]).filter(Boolean);
+    let sum = 0, n = 0;
+    for (let i = 0; i < got.length; i++) for (let j = i + 1; j < got.length; j++) { sum += shapeOff(got[i].bits, got[j].bits); n++; }
+    const ok = got.length < 10 || sum / n > 0.15;
+    letterish.set(e.family, ok);
+    return ok;
+  }
+
   /** The best of each family, best first: [{entry, score}] (the n best). */
   function rank(photo, cat, bins, kinds, n) {
     const best = new Map();
     for (const e of cat.fonts) {
       if (kinds && !kinds.includes(e.kind)) continue;
       const bytes = bins[e.bin];
-      if (!bytes) continue;
+      if (!bytes || !isLetterFont(cat, bins, e)) continue;
       const score = alike(photo, readFont(cat, bytes, e));
       const had = best.get(e.family);
       if (!had || score > had.score) best.set(e.family, { entry: e, score });
@@ -516,7 +539,7 @@
     for (const e of cat.fonts) {
       if (kinds && !kinds.includes(e.kind)) continue;
       const bytes = bins[e.bin];
-      if (!bytes) continue;
+      if (!bytes || !isLetterFont(cat, bins, e)) continue;
       const score = alikeLine(photoLine, readFont(cat, bytes, e), text);
       const had = best.get(e.family);
       if (!had || score > had.score) best.set(e.family, { entry: e, score });
@@ -591,6 +614,6 @@
   }
 
   root.FontMatch = { GRID, gray, median3, otsu, inkMask, letters, shrink, pair, readFont, shapeOff, alike, rank, measureDrawn, closeIn, lineCells, fontLine, alikeLine, rankLine, findLines,
-                     inkBox, maskCells, alikeCells, linesInBox };
+                     inkBox, maskCells, alikeCells, linesInBox, isLetterFont };
   if (typeof module !== "undefined") module.exports = root.FontMatch;
 })(typeof window !== "undefined" ? window : globalThis);
