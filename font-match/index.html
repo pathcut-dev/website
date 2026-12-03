@@ -51,6 +51,8 @@ label{font-size:14px;display:block;margin-bottom:5px}
 .res:hover{border-color:var(--blue)}.res.sel{border-color:var(--blue);background:#f1f6fe}
 .res .n{width:24px;color:#6b7486;font-weight:700}.res .nm{width:220px;font-size:13px}.res .nm b{font-size:14px;display:block}
 .res canvas{flex:1;min-width:0;height:60px}
+.linetab{font-size:13px;padding:6px 10px}.linetab.on{border-color:var(--blue);background:#f1f6fe;font-weight:700}
+.signblock{border:1px solid #e0e5ec;border-radius:7px;padding:10px 12px;background:#fafbfd}
 .good{color:var(--good)}.warn{color:var(--warn)}
 .busy{font-size:15px;color:var(--sub);padding:12px 0}
 .bar{height:6px;background:#e3e7ee;border-radius:3px;overflow:hidden;margin-top:6px}.bar div{height:100%;background:var(--blue);width:0}
@@ -165,7 +167,8 @@ a{color:var(--blue)}
   <section id="s5" class="hide">
     <div class="row">
       <div style="width:390px;max-width:100%">
-        <div style="font-size:13px;color:#6b7486">Font picked</div>
+        <div id="lineTabs" class="hide" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px"></div>
+        <div style="font-size:13px;color:#6b7486" id="pickHead">Font picked</div>
         <div style="font-size:24px;font-weight:700;margin:2px 0"><span id="pickName"></span> <span id="pickScore" class="good" style="font-size:16px"></span></div>
         <a id="pickLink" target="_blank" rel="noopener" style="font-size:13px">See it on Google Fonts &#8599;</a>
         <div class="axes" id="axesBox" style="margin-top:12px">
@@ -175,7 +178,7 @@ a{color:var(--blue)}
         </div>
         <label for="make">Words to make</label><input id="make" style="width:100%;margin-bottom:10px">
         <div style="display:flex;gap:12px;margin-bottom:14px">
-          <div><label for="height">Letter height</label><input id="height" value="2 in" style="width:130px"></div>
+          <div><label for="height" id="heightLabel">Letter height</label><input id="height" value="2 in" style="width:130px"></div>
           <div><label for="spacing">Letter spacing</label><select id="spacing" style="width:130px"><option value="-0.04">Tight</option><option value="0" selected>Normal</option><option value="0.06">Loose</option><option value="0.15">Very loose</option></select></div>
         </div>
         <label style="font-size:14px;margin-bottom:10px"><input type="checkbox" id="pdfPhoto" checked style="width:auto"> The photo below the words (PDF and SVG)</label>

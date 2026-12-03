@@ -1067,7 +1067,7 @@
         d.querySelector("b").textContent = r.entry.family;
         d.querySelector("span").textContent = settingsText(r);
         d.querySelectorAll("span")[2].textContent = "Lines: " + r.each.map(x => x.toFixed(0) + "%").join(", ");
-        d.addEventListener("click", () => pick(r, jobs[0], jobs));
+        d.addEventListener("click", () => pickLines(jobs.map(j => ({ j, r })), true));
         block.appendChild(d);
         for (const j of jobs) {
           const c = document.createElement("canvas");
@@ -1081,6 +1081,18 @@
       more.addEventListener("click", e => { e.preventDefault(); state.togetherShown = 10; showAll(); });
       block.appendChild(more);
       return;
+    }
+    if (jobs.length > 1) {
+      // a font for each line (owner's list on 1.4.9, item 4: "select a font per line ... see it overlay there over the
+      // original ... download a file that has both fonts"): each list's font picked shown over its line, all together
+      const sign = document.createElement("div");
+      sign.className = "lineblock signblock";
+      sign.innerHTML = '<div style="font-size:15px;font-weight:700;margin-bottom:4px">Your sign with the fonts picked</div>' +
+        '<div style="font-size:13px;color:#6b7486;margin-bottom:8px">Click a font in a line\'s list below to use it for that line; each is drawn over its line of the photo.</div>' +
+        '<div class="signlines"></div><button id="linesBtn" style="margin-top:10px">Next: make the file with these fonts</button>';
+      list.appendChild(sign);
+      sign.querySelector("#linesBtn").addEventListener("click", () => pickLines(jobs.map(j => ({ j, r: chosenOf(j) }))));
+      await drawSign(jobs);
     }
     for (const j of jobs) {
       const block = document.createElement("div");
@@ -1113,16 +1125,51 @@
     for (let i = 0; i < res.length; i++) {
       const r = res[i];
       const d = document.createElement("div");
-      d.className = "res" + (i === 0 ? " sel" : "");
+      d.className = "res" + (r === chosenOf(j) ? " sel" : "");
       d.innerHTML = '<div class="n">' + (i + 1) + '</div><div class="nm"><b></b><span style="color:#5b6477"></span><br><span class="' +
         (r.score >= 85 ? "good" : "warn") + '">' + r.score.toFixed(0) + "% alike</span></div><canvas></canvas>";
       d.querySelector("b").textContent = r.entry.family;
       d.querySelector("span").textContent = settingsText(r);
-      d.addEventListener("click", () => pick(r, j));
+      // several lines: the font picked for this line (the sign above follows); one line: on to the file
+      d.addEventListener("click", () => {
+        if (state.jobs.filter(x => x.results).length < 2) { pickLines([{ j, r }]); return; }
+        j.chosen = r;
+        for (const x of box.querySelectorAll(".res")) x.classList.toggle("sel", x === d);
+        drawSign(state.jobs.filter(x => x.results));
+      });
       box.appendChild(d);
       try { await drawOver(d.querySelector("canvas"), r, j); } catch (e) { console.warn("overlay", r.entry.family, e && e.message); }
     }
     j.more.classList.toggle("hide", n >= j.results.length);
+  }
+
+  /** The font picked for a line (to start with: its closest). */
+  function chosenOf(j) { return j.chosen && j.results.includes(j.chosen) ? j.chosen : j.results[0]; }
+
+  /** Every line of the photo with the font picked for it drawn over it, one under the next. */
+  async function drawSign(jobs) {
+    const box = document.querySelector(".signlines");
+    if (!box) return;
+    const n = (state.signDraws = (state.signDraws || 0) + 1);
+    const cs = [];
+    for (const j of jobs) {
+      const c = document.createElement("canvas");
+      try { await drawOver(c, chosenOf(j), j); } catch (e) { console.warn("overlay", e && e.message); }
+      if (n !== state.signDraws) return;          // (another font clicked meanwhile: that drawing wins)
+      c.style.height = "80px"; c.style.width = Math.round(80 * c.width / Math.max(1, c.height)) + "px"; c.style.maxWidth = "100%";
+      c.style.display = "block"; c.style.marginBottom = "6px";
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;align-items:center;gap:12px";
+      const nm = document.createElement("div");
+      nm.style.cssText = "width:170px;font-size:13px";
+      nm.innerHTML = "<b></b><br><span style='color:#6b7486'></span>";
+      nm.querySelector("b").textContent = "Line " + (state.jobs.indexOf(j) + 1) + ": " + chosenOf(j).entry.family;
+      nm.querySelector("span").textContent = j.words;
+      row.appendChild(nm); row.appendChild(c);
+      cs.push(row);
+    }
+    box.innerHTML = "";
+    for (const r of cs) box.appendChild(r);
   }
 
   function drawSmall(j) {
@@ -1213,18 +1260,51 @@
 
   // ---- the picked font and the PDF -------------------------------------------------------------------------------
 
+  /** One font for one line (or all lines in one font: all - its lines). */
   async function pick(r, j, all) {
-    state.pick = r; state.pickJob = j;
-    const font = await fontOf(r.entry);
-    state.font = font;
-    state.foundAt = { ...(r.at || r.entry.at || {}) };
-    state.at = { ...state.foundAt };
-    $("pickName").textContent = r.entry.family;
-    $("pickScore").textContent = r.score.toFixed(0) + "% alike";
-    $("pickLink").href = "https://fonts.google.com/specimen/" + encodeURIComponent(r.entry.family).replace(/%20/g, "+");
-    $("make").value = all ? all.map(x => x.words).join(" ") : j.words;
-    makeSliders();
+    return pickLines(all ? all.map(x => ({ j: x, r })) : [{ j, r }], !!all);
+  }
+
+  /**
+   * The file made from these lines, each {j: its line, r: its font}: one line, or a font for each line (owner's list
+   * on 1.4.9, item 4), laid out as on the photo, each line as big as it is there. same: all lines in one font (its
+   * settings moved for all of them together).
+   */
+  async function pickLines(list, same) {
+    const at0 = { ...(list[0].r.at || list[0].r.entry.at || {}) }, shared = same ? { ...at0 } : null;
+    state.make = [];
+    for (const { j, r } of list) {
+      const foundAt = same ? at0 : { ...(r.at || r.entry.at || {}) };
+      state.make.push({ j, r, font: await fontOf(r.entry), foundAt, at: same ? shared : { ...foundAt }, words: j.words });
+    }
+    state.same = !!same;
+    const tabs = $("lineTabs");
+    tabs.innerHTML = "";
+    tabs.classList.toggle("hide", state.make.length < 2);
+    state.make.forEach((e, i) => {
+      const b = document.createElement("button");
+      b.className = "g linetab";
+      b.textContent = "Line " + (i + 1) + ": " + e.words;
+      b.addEventListener("click", () => setLine(i));
+      tabs.appendChild(b);
+    });
+    $("heightLabel").textContent = state.make.length > 1 ? "Letter height (the biggest line)" : "Letter height";
+    setLine(0);
     show("s5");
+  }
+
+  /** The line whose font, settings and words are shown to change (the others keep theirs). */
+  function setLine(i) {
+    const e = state.make[i];
+    state.makeAt = i;
+    state.pick = e.r; state.pickJob = e.j; state.font = e.font; state.foundAt = e.foundAt; state.at = e.at;
+    $("pickName").textContent = e.r.entry.family;
+    $("pickScore").textContent = e.r.score.toFixed(0) + "% alike";
+    $("pickLink").href = "https://fonts.google.com/specimen/" + encodeURIComponent(e.r.entry.family).replace(/%20/g, "+");
+    $("make").value = e.words;
+    $("pickHead").textContent = state.make.length < 2 ? "Font picked" : state.same ? "Font picked (every line)" : "Font picked for line " + (i + 1);
+    Array.from($("lineTabs").children).forEach((b, k) => b.classList.toggle("on", k === i));
+    makeSliders();
     preview();
   }
 
@@ -1269,10 +1349,74 @@
   /** The words as outlines, each letter's overlapping pieces joined: [{d (SVG path in points, y down), ...}], and
    *  the box round them (points). */
   function outlines() {
-    const f = atFont(state.font, state.at);
-    const text = $("make").value || " ";
+    const make = state.make || [];
+    if (make.length < 2) return lineOutlines(state.font, state.at, $("make").value || " ", heightPt(), true);
+    // a font for each line: each line as big as it is on the photo against the biggest (that one the height typed),
+    // where it is on the photo (its middle), level
+    const caps = make.map(photoCap), K = heightPt() / Math.max(1e-6, Math.max(...caps));
+    const out = [];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    make.forEach((e, i) => {
+      const first = lineOutlines(e.font, e.at, e.words || " ", caps[i] * K, false);
+      if (!first.items.length) return;
+      const r = e.j.rect, b = first.box;
+      const dx = (r.x + r.w / 2) * K - (b.minX + b.maxX) / 2, dy = (r.y + r.h / 2) * K - (b.minY + b.maxY) / 2;
+      for (const it of first.items) {
+        it.translate(new window._paper.Point(dx, dy));
+        out.push(it.pathData);
+      }
+      minX = Math.min(minX, b.minX + dx); maxX = Math.max(maxX, b.maxX + dx); minY = Math.min(minY, b.minY + dy); maxY = Math.max(maxY, b.maxY + dy);
+    });
+    if (!out.length) return { paths: [], box: { minX: 0, minY: 0, maxX: 72, maxY: 72 } };
+    return { paths: out, box: { minX, minY, maxX, maxY } };
+  }
+
+  /** A line's capital height on the photo (its pixels): the font's capital fitted to the photo's letters, as drawn
+   *  over the photo (drawOver); a line compared whole: its ink as tall as the font's line. */
+  function photoCap(e) {
+    const j = e.j, f = atFont(e.font, e.at);
     const H0 = f.glyphForCodePoint(72), cap = (H0 && H0.id && H0.path.bbox.maxY) || f.capHeight || f.unitsPerEm * 0.7;
-    const s = heightPt() / cap, run = f.layout(text), extra = +$("spacing").value * f.unitsPerEm;
+    const toPhoto = j.rect && j.line ? j.rect.h / j.line.height : 1, ib = FM.inkBox(j.found);
+    let capPx = 0;
+    if (!j.whole) {
+      const letters = drawnLetters(e.font, e.at, j.chars);
+      let sxy = 0, sxx = 0;
+      for (const p of j.photo) { const m = letters[p.ch]; if (m) { sxy += (p.y1 - p.y0) * m.h; sxx += m.h * m.h; } }
+      if (sxx) capPx = sxy / sxx;     // (as drawOver fits it: the capital's height in the line's pixels)
+    }
+    if (!capPx) {
+      const run = f.layout(j.text || j.words || "H"), bb = run.bbox;
+      capPx = (ib.y1 - ib.y0) * cap / Math.max(1, bb.maxY - bb.minY);
+    }
+    return Math.max(1, capPx) * toPhoto;
+  }
+
+  /**
+   * A letter's pieces joined into one outline, its holes kept: each hole cut out of the ink piece round it (a Q's
+   * counter out of its ring, not out of its tail), then the ink pieces joined one at a time. (Paper's resolveCrossings
+   * alone left Manrope's e with a box where its bar lies along the bowl's edge: owner's list on 1.4.9, item 5.) The
+   * biggest piece's turning is the ink's; a piece turning the other way is a hole.
+   */
+  function joinPieces(P, item) {
+    const kids = (item.children ? item.children : [item]).map(k => new P.Path({ segments: k.segments, closed: true, insert: false }));
+    if (kids.length < 2) { const r = item.resolveCrossings(); r.reorient(true, true); return r; }
+    let big = kids[0];
+    for (const k of kids) if (Math.abs(k.area) > Math.abs(big.area)) big = k;
+    const sign = Math.sign(big.area), fills = kids.filter(k => Math.sign(k.area) === sign), holes = kids.filter(k => Math.sign(k.area) !== sign);
+    let ink = null;
+    for (let f of fills) {
+      for (const h of holes) if (f.bounds.contains(h.bounds) && f.contains(h.interiorPoint)) f = f.subtract(h, { insert: false });
+      ink = ink ? ink.unite(f, { insert: false }) : f;
+    }
+    return ink;
+  }
+
+  /** One line's words as outlines at a capital height of hPt points, its baseline at y 0 (y down), its first letter
+   *  at x 0. paths: true for the SVG path data, else the joined paper items. */
+  function lineOutlines(font, at, text, hPt, paths) {
+    const f = atFont(font, at);
+    const H0 = f.glyphForCodePoint(72), cap = (H0 && H0.id && H0.path.bbox.maxY) || f.capHeight || f.unitsPerEm * 0.7;
+    const s = hPt / cap, run = f.layout(text), extra = +$("spacing").value * f.unitsPerEm;
     if (!window._paper) { window._paper = new paper.PaperScope(); window._paper.setup(new paper.Size(10, 10)); }
     const P = window._paper;
     let x = 0;
@@ -1285,18 +1429,20 @@
         // the letter's pieces joined into one outline (holes kept): crossings resolved, then each part's direction
         // set by the nonzero rule (a variable font's R is its bowl and its leg overlapping)
         let item = new P.CompoundPath({ pathData: svg, fillRule: "nonzero", insert: false });
-        try { item = item.resolveCrossings(); item.reorient(true, true); } catch (e) { /* kept as it is */ }
+        try { item = joinPieces(P, item); } catch (e) {
+          try { item = item.resolveCrossings(); item.reorient(true, true); } catch (e2) { /* kept as it is */ }
+        }
         item.transform(new P.Matrix(s, 0, 0, -s, (x + pos.xOffset) * s, 0));
         const b = item.bounds;
         if (b.width > 0) {
           minX = Math.min(minX, b.left); maxX = Math.max(maxX, b.right); minY = Math.min(minY, b.top); maxY = Math.max(maxY, b.bottom);
-          out.push(item.pathData);
+          out.push(paths ? item.pathData : item);
         }
       }
       x += pos.xAdvance + extra;
     });
-    if (!out.length) return { paths: [], box: { minX: 0, minY: 0, maxX: 72, maxY: 72 } };
-    return { paths: out, box: { minX, minY, maxX, maxY } };
+    if (!out.length) return { paths: [], items: [], box: { minX: 0, minY: 0, maxX: 72, maxY: 72 } };
+    return paths ? { paths: out, box: { minX, minY, maxX, maxY } } : { items: out, box: { minX, minY, maxX, maxY } };
   }
 
   function preview() {
@@ -1339,8 +1485,15 @@
     return { bytes: new Uint8Array(await jpg.arrayBuffer()), w: c.width, h: c.height };
   }
 
+  /** The words made (every line's) and their fonts, for the file's name and title. */
+  function madeWords() { return (state.make && state.make.length > 1 ? state.make.map(e => e.words).join(" ") : $("make").value) || "words"; }
+  function madeFonts() {
+    const names = state.make && state.make.length > 1 ? state.make.map(e => e.r.entry.family) : [state.pick.entry.family];
+    return names.filter((n, i) => names.indexOf(n) === i).join(", ");
+  }
+
   function fileName(ext) {
-    return ($("make").value || "words").replace(/[^\w -]+/g, "").trim().slice(0, 60) + " - " + state.pick.entry.family + "." + ext;
+    return madeWords().replace(/[^\w -]+/g, "").trim().slice(0, 60) + " - " + madeFonts() + "." + ext;
   }
 
   function save(blob, name) {
@@ -1364,7 +1517,7 @@
     const gap = img ? Math.max(18, hPt * 0.3) : 0, W = Math.max(wPt, phW) + margin * 2, H = hPt + gap + phH + margin * 2;
     const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
     const svg = '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="' + (W / 72).toFixed(3) + 'in" height="' + (H / 72).toFixed(3) +
-      'in" viewBox="0 0 ' + W.toFixed(2) + " " + H.toFixed(2) + '">\n<title>' + esc($("make").value) + " - " + esc(state.pick.entry.family) + "</title>\n" +
+      'in" viewBox="0 0 ' + W.toFixed(2) + " " + H.toFixed(2) + '">\n<title>' + esc(madeWords()) + " - " + esc(madeFonts()) + "</title>\n" +
       '<g id="words" transform="translate(' + (margin - b.minX).toFixed(2) + " " + (margin - b.minY).toFixed(2) + ')" fill="#000">\n' +
       o.paths.map(d => '<path d="' + d + '"/>').join("\n") + "\n</g>\n" +
       (img ? '<g transform="translate(' + margin + " " + (margin + hPt + gap).toFixed(2) + ')">' + img + "</g>\n" : "") + "</svg>\n";
@@ -1374,9 +1527,10 @@
   async function makePdf() {
     const o = outlines(), b = o.box, margin = 18;
     const doc = await PDFLib.PDFDocument.create();
-    doc.setTitle($("make").value);
+    doc.setTitle(madeWords());
     doc.setCreator("Sign Design and Cut - Font Match");
-    doc.setSubject(state.pick.entry.family + (Object.keys(state.at).length ? " (" + settingsText({ entry: state.pick.entry, at: state.at }) + ")" : ""));
+    doc.setSubject(state.make && state.make.length > 1 ? state.make.map(e => e.r.entry.family + (Object.keys(e.at).length ? " (" + settingsText({ entry: e.r.entry, at: e.at }) + ")" : "")).join("; ")
+                   : state.pick.entry.family + (Object.keys(state.at).length ? " (" + settingsText({ entry: state.pick.entry, at: state.at }) + ")" : ""));
     const wPt = b.maxX - b.minX, hPt = b.maxY - b.minY;
     // the photo below the words, as wide as they are (owner, 1 Dec: "should include the original bitmap below"), a
     // picture only: a cutter's program cuts the outlines and leaves it
@@ -1461,8 +1615,18 @@
     showAll();
   });
   $("ownWords").addEventListener("input", () => { clearTimeout(ownTimer); ownTimer = setTimeout(showAll, 300); });
-  $("resetAxes").addEventListener("click", e => { e.preventDefault(); state.at = { ...state.foundAt }; makeSliders(); preview(); });
-  for (const id of ["make", "height", "spacing"]) $(id).addEventListener("input", preview);
+  $("resetAxes").addEventListener("click", e => {
+    e.preventDefault();
+    for (const k of Object.keys(state.at)) delete state.at[k];     // (the same settings object: all lines in one font share it)
+    Object.assign(state.at, state.foundAt);
+    makeSliders(); preview();
+  });
+  $("make").addEventListener("input", () => {
+    const e = state.make && state.make[state.makeAt];
+    if (e) { e.words = $("make").value; if (state.make.length > 1) $("lineTabs").children[state.makeAt].textContent = "Line " + (state.makeAt + 1) + ": " + e.words; }
+    preview();
+  });
+  for (const id of ["height", "spacing"]) $(id).addEventListener("input", preview);
   $("pdfBtn").addEventListener("click", makePdf);
   $("fontBtn").addEventListener("click", downloadFont);
   $("svgBtn").addEventListener("click", makeSvg);
@@ -1499,7 +1663,7 @@
   });
 
   // for the tests: the page's parts
-  window.FontMatchPage = { state, makeSvg, takeLine, readBoxed, readBoxes, readJobs, select, deleteBox, addBox, levels, jobOfBox, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf, goStep, startAgain };
+  window.FontMatchPage = { state, pickLines, setLine, chosenOf, makeSvg, takeLine, readBoxed, readBoxes, readJobs, select, deleteBox, addBox, levels, jobOfBox, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf, goStep, startAgain };
 
   showSamples();
   try { state.pass = sessionStorage.getItem("fm_pass"); } catch (_) { }
