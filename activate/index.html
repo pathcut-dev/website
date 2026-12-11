@@ -108,7 +108,7 @@
       fileText = String(r.result);
       fileKind = kindOf(fileText);
       if (!fileKind) {
-        go.disabled = true;
+        fileText = null; go.disabled = true; go.textContent = "Get my license file";
         show("bad", "This is not a request file or a release file from Sign Design and Cut. Pick the file the program saved " +
                     "(activation-request.sdcreq or activation-release.sdcrel).");
         return;
@@ -116,7 +116,7 @@
       go.textContent = fileKind === "release" ? "Free this install" : "Get my license file";
       go.disabled = false;
     };
-    r.onerror = function () { show("bad", "The file could not be read."); };
+    r.onerror = function () { fileText = null; go.disabled = true; show("bad", "The file could not be read."); };
     r.readAsText(f);
   }
 
@@ -130,21 +130,25 @@
 
   go.addEventListener("click", function () {
     if (!fileText) return;
+    var sent = fileText;     // a file put in while this one is on its way stays put in
     go.disabled = true;
     show("ok", fileKind === "release" ? "Freeing the install..." : "Making your license file...");
     var headers = { "Content-Type": "text/plain", "apikey": PUBLISHABLE_KEY };
     if (PUBLISHABLE_KEY.indexOf("eyJ") === 0) headers.Authorization = "Bearer " + PUBLISHABLE_KEY;
-    fetch(FUNCTION_URL, { method: "POST", headers: headers, body: fileText })
+    fetch(FUNCTION_URL, { method: "POST", headers: headers, body: sent })
       .then(function (r) { return r.json().catch(function () { return { ok: false, message: "The server gave an answer this page doesn't understand (" + r.status + ")." }; }); })
       .then(function (d) {
         if (!d.ok) { show("bad", esc(d.message || "That did not work.") + "<br><br>If you need help, contact Sign Design and Cut."); return; }
         if (d.kind === "release") {
+          if (fileText === sent) fileText = null;     // done: the button stays off until another file is put in
           show("ok", d.already
             ? "This install is already free" + (d.machine_name ? " (" + esc(d.machine_name) + ")" : "") + ". Nothing more to do."
             : "Seat freed: the install on <b>" + esc(d.machine_name || "that PC") + "</b> is free for another PC." +
               (d.seats != null ? " Installs in use: " + esc(d.seats_used) + " of " + esc(d.seats) + "." : ""));
           return;
         }
+        // done: the button stays off until another file is put in (clicking it again would send the same request)
+        if (fileText === sent) fileText = null;
         download(d.file_name || "license.sdclic", d.file);
         show("ok", "Your license file <b>" + esc(d.file_name || "license.sdclic") + "</b> is downloaded" +
                    (d.machine_name ? " (for " + esc(d.machine_name) + ")" : "") + ".<br><br>" +

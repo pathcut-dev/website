@@ -689,7 +689,10 @@
   }
   // a pass kept from earlier: still good?
   call("features").then(function (a) {
-    if (a.ok) signedIn(); else view("signin");
+    if (a.ok) { signedIn(); return; }
+    view("signin");
+    // signed out: the sign-in form; the server not reached: say so (the pass is kept, to try again by reloading)
+    if (a.error !== "signed_out") say($("signinMsg"), "bad", a.message);
   });
 })();
 </script>
