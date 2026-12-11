@@ -976,8 +976,9 @@
     state.together = null; state.togetherShown = 7;
     if (jobs.length > 1) {
       if ($("rankBusy").firstChild) $("rankBusy").firstChild.textContent = "Trying the closest fonts on all the lines together...";
-      await together(jobs);
-      if (stale()) return;
+      const both = await together(jobs);
+      if (stale()) return;   // an older search's list never replaces a newer one's
+      state.together = both;
     }
     $("rankBusy").innerHTML = "";
     await showAll();
@@ -987,7 +988,7 @@
    * All the lines in one font (owner, 2 Dec: "an option for guess initially that all boxes use the same font"; and
    * "Nunito is a better match for BURGER, as it has bigger G, as shown in the KING match"): each line's closest fonts
    * tried on every line, a variable font's settings closed in on for all of them together, ranked by the lines'
-   * average. Kept in state.together; shown while "All lines in one font" is ticked.
+   * average: the best 10, which findFonts keeps in state.together; shown while "All lines in one font" is ticked.
    */
   async function together(jobs) {
     const seen = new Map();
@@ -1004,7 +1005,7 @@
       await new Promise(res => setTimeout(res, 0));
     }
     out.sort((a, b) => b.score - a.score);
-    state.together = out.slice(0, 10);
+    return out.slice(0, 10);
   }
 
   /** A font file, read once (fontkit reads WOFF2 and every setting of a variable font). */

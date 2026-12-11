@@ -130,16 +130,17 @@
 
   go.addEventListener("click", function () {
     if (!fileText) return;
+    var sent = fileText;     // a file put in while this one is on its way stays put in
     go.disabled = true;
     show("ok", fileKind === "release" ? "Freeing the install..." : "Making your license file...");
     var headers = { "Content-Type": "text/plain", "apikey": PUBLISHABLE_KEY };
     if (PUBLISHABLE_KEY.indexOf("eyJ") === 0) headers.Authorization = "Bearer " + PUBLISHABLE_KEY;
-    fetch(FUNCTION_URL, { method: "POST", headers: headers, body: fileText })
+    fetch(FUNCTION_URL, { method: "POST", headers: headers, body: sent })
       .then(function (r) { return r.json().catch(function () { return { ok: false, message: "The server gave an answer this page doesn't understand (" + r.status + ")." }; }); })
       .then(function (d) {
         if (!d.ok) { show("bad", esc(d.message || "That did not work.") + "<br><br>If you need help, contact Sign Design and Cut."); return; }
         if (d.kind === "release") {
-          fileText = null;     // done: the button stays off until another file is put in
+          if (fileText === sent) fileText = null;     // done: the button stays off until another file is put in
           show("ok", d.already
             ? "This install is already free" + (d.machine_name ? " (" + esc(d.machine_name) + ")" : "") + ". Nothing more to do."
             : "Seat freed: the install on <b>" + esc(d.machine_name || "that PC") + "</b> is free for another PC." +
@@ -147,7 +148,7 @@
           return;
         }
         // done: the button stays off until another file is put in (clicking it again would send the same request)
-        fileText = null;
+        if (fileText === sent) fileText = null;
         download(d.file_name || "license.sdclic", d.file);
         show("ok", "Your license file <b>" + esc(d.file_name || "license.sdclic") + "</b> is downloaded" +
                    (d.machine_name ? " (for " + esc(d.machine_name) + ")" : "") + ".<br><br>" +
