@@ -6,7 +6,9 @@
   const FM = window.FontMatch;
   const $ = id => document.getElementById(id);
   // ?data=folder (a test run on a PC: the fonts file from that folder, no sign-in; on the website there is none)
-  const LOCAL = new URLSearchParams(location.search).get("data");
+  // (only on this PC itself: on the website ?data= is ignored, so it can't skip the sign-in)
+  const ON_THIS_PC = location.protocol === "file:" || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  const LOCAL = ON_THIS_PC ? new URLSearchParams(location.search).get("data") : null;
 
   // the box being drawn (rect, angle, slant, quad) and the lines being matched (jobs: one for the boxed line, or one
   // for each line found when every line is matched at once; owner, 1 Dec: "scan both blocks of text at the same
@@ -55,12 +57,17 @@
   // ---- signing in and the fonts file -----------------------------------------------------------------------------
 
   async function call(action, body) {
-    const r = await fetch(FUNCTION_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", apikey: PUBLISHABLE_KEY },
-      body: JSON.stringify({ action, ...body }),
-    });
-    return r.json();
+    let r;
+    try {
+      r = await fetch(FUNCTION_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", apikey: PUBLISHABLE_KEY },
+        body: JSON.stringify({ action, ...body }),
+      });
+    } catch (_) {
+      return { ok: false, unreachable: true, message: "The server could not be reached. Check the internet connection and try again." };
+    }
+    return r.json().catch(() => ({ ok: false, message: "The server's answer was not understood (" + r.status + ")." }));
   }
 
   async function signIn() {
@@ -73,7 +80,7 @@
       state.pass = r.pass;
       await startFonts();
     } catch (e) {
-      $("signinMsg").textContent = "The server could not be reached: " + e.message;
+      $("signinMsg").textContent = "Something went wrong: " + (e && e.message);
     } finally { $("signinBtn").disabled = false; }
   }
 
@@ -85,7 +92,8 @@
     } else {
       const r = await call("fontmatch", { pass: state.pass });
       if (!r.ok) {
-        try { sessionStorage.removeItem("fm_pass"); } catch (_) { }
+        // signed out (or the server can't be reached: the pass is kept, to try again without the password)
+        if (!r.unreachable) try { sessionStorage.removeItem("fm_pass"); } catch (_) { }
         show("signin");
         $("signinMsg").textContent = r.message || "Please type the password again.";
         return;
@@ -95,7 +103,14 @@
     }
     show("s1");
     $("fontsBusy").textContent = "Getting the list of fonts...";
-    state.catalog = await (await fetch(state.catalogUrl)).json();
+    try {
+      const r = await fetch(state.catalogUrl);
+      if (!r.ok) throw new Error("(" + r.status + ")");
+      state.catalog = await r.json();
+    } catch (e) {
+      $("fontsBusy").textContent = "The list of fonts could not be downloaded " + ((e && e.message) || "") + ". Reload the page to try again.";
+      return;
+    }
     const families = new Set(state.catalog.fonts.map(f => f.family)).size;
     $("fontsBusy").textContent = families.toLocaleString() + " Google fonts ready.";
     state.families = families;
@@ -107,7 +122,8 @@
   /** A part of the fonts file, kept by the browser after the first visit (the addresses change at every visit, so
    *  it is kept under its own name and the fonts file's date). */
   function loadBin(kind) {
-    if (!state.bins[kind]) state.bins[kind] = (async () => {
+    if (state.bins[kind]) return Promise.resolve(state.bins[kind]);
+    const p = state.bins[kind] = (async () => {
       const key = "https://font-match.local/" + (state.catalog && state.catalog.made || "") + "/" + kind + ".bin";
       let cache = null;
       try { cache = await caches.open("font-match"); } catch (_) { /* no cache here (a private window): downloaded each time */ }
@@ -122,12 +138,16 @@
         try {
           await cache.put(key, new Response(b));
           // older dates of the fonts file go
-          for (const req of await cache.keys()) if (!req.url.includes("/" + (state.catalog && state.catalog.made) + "/")) await cache.delete(req);
+          // (only when the fonts file has a date: without one every part kept would go, the others' too)
+          const made = state.catalog && state.catalog.made;
+          if (made) for (const req of await cache.keys()) if (!req.url.includes("/" + made + "/")) await cache.delete(req);
         } catch (_) { /* not kept: downloaded again next time */ }
       }
       return new Uint8Array(b);
     })();
-    return state.bins[kind];
+    // a download that failed is tried again next time, not kept as failed until the page is reloaded
+    p.catch(() => { if (state.bins[kind] === p) delete state.bins[kind]; });
+    return p;
   }
 
   // ---- 1: the photo ----------------------------------------------------------------------------------------------
@@ -161,7 +181,7 @@
       if (then) then();
       drawBox();
     };
-    im.onerror = () => alert("That file could not be read as a picture.");
+    im.onerror = () => { URL.revokeObjectURL(url); alert("That file could not be read as a picture."); };
     im.src = url;
   }
 
@@ -413,11 +433,15 @@
 
   /** The boxed line taken out of the photo, straight: each pixel from the four corners (bilinear), about 200
    *  pixels high. */
+  let pixels = null;     // {img, data}: the pixels of state.img (a new photo, brightness or turn makes a new canvas)
   function takeLine(b) {
     const q = corners(b), im = state.img;
     const top = Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), left = Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]);
     const H = Math.max(40, Math.min(240, Math.round(left))), W = Math.max(40, Math.min(3000, Math.round(top * H / left)));
-    const src = im.getContext("2d").getImageData(0, 0, im.width, im.height).data, sw = im.width, sh = im.height;
+    // the photo's pixels read once for each photo (findAngle takes the line 61 times: reading the whole photo each
+    // time froze the page for seconds on a phone's photo)
+    if (!pixels || pixels.img !== im) pixels = { img: im, data: im.getContext("2d").getImageData(0, 0, im.width, im.height).data };
+    const src = pixels.data, sw = im.width, sh = im.height;
     const out = new ImageData(W, H);
     for (let y = 0; y < H; y++) {
       const v = (y + 0.5) / H;
@@ -436,24 +460,38 @@
     return c;
   }
 
-  /** The turn that makes the boxed letters most level: the one whose rows of ink are most uneven (letters' tops and
-   *  bottoms line up). Tried from -15 to 15 degrees. */
-  function findAngle() {
+  /** How level the box's letters are at this turn: how uneven its rows of ink are (letters' tops and bottoms line up). */
+  function levelAt(a) {
     const keep = state.angle;
-    let best = 0, bestV = -1;
-    for (let a = -15; a <= 15; a += 0.5) {
-      state.angle = a;
-      const c = takeLine(), g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
-      const m = FM.inkMask(g, c.width, c.height);
-      let mean = 0;
-      const rows = new Float64Array(c.height);
-      for (let y = 0; y < c.height; y++) { let s = 0; for (let x = 0; x < c.width; x++) s += m[y * c.width + x]; rows[y] = s; mean += s; }
-      mean /= c.height;
-      let v = 0;
-      for (const r of rows) v += (r - mean) * (r - mean);
-      if (v > bestV) { bestV = v; best = a; }
-    }
+    state.angle = a;
+    const c = takeLine(), g = FM.gray(c.getContext("2d").getImageData(0, 0, c.width, c.height).data, c.width, c.height);
     state.angle = keep;
+    const m = FM.inkMask(g, c.width, c.height);
+    let mean = 0;
+    const rows = new Float64Array(c.height);
+    for (let y = 0; y < c.height; y++) { let s = 0; for (let x = 0; x < c.width; x++) s += m[y * c.width + x]; rows[y] = s; mean += s; }
+    mean /= c.height;
+    let v = 0;
+    for (const r of rows) v += (r - mean) * (r - mean);
+    return v;
+  }
+
+  /** The turn that makes the boxed letters most level, from -15 to 15 degrees: every 1.5 degrees, then each half
+   *  degree round the best (25 tries, not 61: each try reads the line and finds its ink, which made a photo with
+   *  several lines slow on a phone). every: each half degree (the tests compare the two). */
+  function findAngle(every) {
+    let best = 0, bestV = -1;
+    const tried = new Set();
+    const consider = a => {
+      if (tried.has(a)) return;
+      tried.add(a);
+      const v = levelAt(a);
+      if (v > bestV) { bestV = v; best = a; }
+    };
+    if (every === true) { for (let a = -15; a <= 15; a += 0.5) consider(a); return best; }
+    for (let a = -15; a <= 15; a += 1.5) consider(a);
+    const coarse = best;
+    for (const d of [-1, -0.5, 0.5, 1]) { const a = coarse + d; if (a >= -15 && a <= 15) consider(a); }
     return best;
   }
 
@@ -575,7 +613,8 @@
     j.words = best.t.text; j.conf = best.t.conf; j.spans = best.t.spans || [];
     // more pieces than letters: the everyday fonts' letters wanted (the fonts file is usually in by now)
     if (j.found.length > j.words.replace(/\s+/g, "").length && !refCache && state.catalog)
-      for (const k of ["sans-serif", "serif", "display"]) if (state.binsUrl[k]) state.bins[k] = await loadBin(k);
+      // (a help only: if the fonts file can't be had just now, the letters are read without it)
+      for (const k of ["sans-serif", "serif", "display"]) if (state.binsUrl[k]) { try { state.bins[k] = await loadBin(k); } catch (_) { } }
     dropMarks(j);
     smallLetters(j);
   }
@@ -715,7 +754,16 @@
     $("findBtn").disabled = true;
     for (let i = 0; i < jobs.length; i++) {
       $("readBusy").textContent = jobs.length > 1 ? "Reading line " + (i + 1) + " of " + jobs.length + "..." : "Reading the letters...";
-      await readJob(jobs[i]);
+      try {
+        await readJob(jobs[i]);
+      } catch (e) {
+        // the reader couldn't start or failed: the words can still be typed
+        console.warn("reading", e && e.message);
+        if (state.jobs === jobs) $("readBusy").textContent = "The letters could not be read by themselves: type the words in the box.";
+        countLetters();
+        return;
+      }
+      if (state.jobs !== jobs) return;     // boxed again meanwhile: a newer reading has these lines
       jobs[i].el.words.value = jobs[i].words;
       countLetters();
     }
@@ -840,7 +888,21 @@
     return cells ? FM.alikeCells(j.photoFine, cells) : 0;
   }
 
+  /** Find the fonts: a newer run (Find clicked again, or Only changed while it works) takes over from an older one,
+   *  which stops; a failure (the fonts file not to be had) is said, not left at "Comparing...". */
   async function findFonts() {
+    const run = state.findRun = (state.findRun || 0) + 1;
+    try {
+      await findFontsRun(() => run !== state.findRun);
+    } catch (e) {
+      if (run !== state.findRun) return;
+      console.warn("find", e);
+      $("rankBusy").textContent = "The fonts could not be compared: " + ((e && e.message) || "something went wrong") + " Check the internet connection and click Find the fonts again.";
+    }
+  }
+
+  async function findFontsRun(stale) {
+    if (!state.catalog) { show("s4"); $("list").innerHTML = ""; throw new Error("the list of fonts didn't download (reload the page)."); }
     const jobs = state.jobs.filter(j => { const r = readyOf(j); return r.ok || r.joined; });
     if (!jobs.length) return;
     jobs.forEach(prepare);
@@ -858,14 +920,17 @@
     const kinds = kind ? [kind] : state.catalog.kinds;
     for (let i = 0; i < kinds.length; i++) {
       state.bins[kinds[i]] = await loadBin(kinds[i]);
+      if (stale()) return;
       bar((i + 1) / kinds.length * 0.3);
     }
     const bins = {};
     for (const k of kinds) bins[k] = await state.bins[k];
+    if (stale()) return;
     for (let ji = 0; ji < jobs.length; ji++) {
       const j = jobs[ji], part = f => bar(0.3 + (ji + f) / jobs.length * 0.7);
       if (jobs.length > 1) $("rankBusy").firstChild.textContent = "Comparing line " + (ji + 1) + " of " + jobs.length + " with " + fonts + " Google fonts...";
       await new Promise(r => setTimeout(r, 20));
+      if (stale()) return;
       let res;
       if (j.whole) {
         // joined script: a first look with the fonts file's letters put side by side (rough), then the closest 40
@@ -875,6 +940,7 @@
           part(i / res.length * 0.6);
           try {
             const font = await fontOf(res[i].entry);
+            if (stale()) return;
             res[i].score = j.score(font, res[i].entry.at || {});
           } catch (e) { res[i].score = 0; }
         }
@@ -893,6 +959,7 @@
           r.at = best.at; r.score = Math.max(r.score, best.score);
         } catch (e) { console.warn("settings", r.entry.family, e && e.message); /* the sample's settings stay */ }
         await new Promise(r => setTimeout(r, 0));
+        if (stale()) return;
       }
       res.sort((a, b) => b.score - a.score);
       // one of a family made again for other languages (Baloo 2, Baloo Bhai 2, Baloo Bhaijaan 2 ...; Noto Sans HK, JP
@@ -910,6 +977,7 @@
     if (jobs.length > 1) {
       if ($("rankBusy").firstChild) $("rankBusy").firstChild.textContent = "Trying the closest fonts on all the lines together...";
       await together(jobs);
+      if (stale()) return;
     }
     $("rankBusy").innerHTML = "";
     await showAll();
@@ -944,13 +1012,19 @@
     if (!state.fonts.has(entry.url)) {
       // unpacked to TrueType first (Google's own WOFF2 decoder): fontkit gives a WOFF2 font at other settings
       // without its character table, a TrueType one properly
-      state.fonts.set(entry.url, fetch(entry.url).then(r => r.arrayBuffer()).then(async b => {
+      const p = fetch(entry.url).then(r => {
+        if (!r.ok) throw new Error("the font could not be downloaded (" + r.status + ")");
+        return r.arrayBuffer();
+      }).then(async b => {
         let u8 = new Uint8Array(b);
         if (u8[0] === 0x77 && u8[1] === 0x4F && u8[2] === 0x46 && u8[3] === 0x32) u8 = new Uint8Array(await woff2Decompress(u8));
         const font = fontkit.create(u8);
         font._ttf = u8;      // the TrueType bytes, for Download the font
         return font;
-      }));
+      });
+      // a font that failed to come (no internet for a moment) is tried again next time
+      p.catch(() => { if (state.fonts.get(entry.url) === p) state.fonts.delete(entry.url); });
+      state.fonts.set(entry.url, p);
     }
     return state.fonts.get(entry.url);
   }
@@ -1048,7 +1122,8 @@
 
   /** Every line's list: one under the other, each with its line of the photo over it. */
   async function showAll() {
-    const list = $("list");
+    const list = $("list"), gen = state.showGen = (state.showGen || 0) + 1;
+    const stale = () => gen !== state.showGen;     // (the list drawn again meanwhile: this drawing stops)
     list.innerHTML = "";
     const jobs = state.jobs.filter(j => j.results);
     $("photoSide").classList.toggle("hide", jobs.length > 1);
@@ -1073,6 +1148,7 @@
           const c = document.createElement("canvas");
           d.querySelector(".stack").appendChild(c);
           try { await drawOver(c, r, j); } catch (e) { console.warn("overlay", r.entry.family, e && e.message); }
+          if (stale()) return;
         }
       }
       const more = document.createElement("a");
@@ -1093,6 +1169,7 @@
       list.appendChild(sign);
       sign.querySelector("#linesBtn").addEventListener("click", () => pickLines(jobs.map(j => ({ j, r: chosenOf(j) }))));
       await drawSign(jobs);
+      if (stale()) return;
     }
     for (const j of jobs) {
       const block = document.createElement("div");
@@ -1114,6 +1191,7 @@
       list.appendChild(block);
       j.box = inner; j.more = more;
       await showResults(j, j.shown || (jobs.length > 1 ? 5 : 7));
+      if (stale()) return;
     }
   }
 
@@ -1272,11 +1350,18 @@
    */
   async function pickLines(list, same) {
     const at0 = { ...(list[0].r.at || list[0].r.entry.at || {}) }, shared = same ? { ...at0 } : null;
-    state.make = [];
-    for (const { j, r } of list) {
-      const foundAt = same ? at0 : { ...(r.at || r.entry.at || {}) };
-      state.make.push({ j, r, font: await fontOf(r.entry), foundAt, at: same ? shared : { ...foundAt }, words: j.words });
+    const make = [];
+    try {
+      for (const { j, r } of list) {
+        const foundAt = same ? at0 : { ...(r.at || r.entry.at || {}) };
+        make.push({ j, r, font: await fontOf(r.entry), foundAt, at: same ? shared : { ...foundAt }, words: j.words });
+      }
+    } catch (e) {
+      // (a font that can't be downloaded just now: said, not a click that does nothing)
+      alert("That font could not be downloaded just now: " + ((e && e.message) || "") + ". Check the internet connection and try again.");
+      return;
     }
+    state.make = make;
     state.same = !!same;
     const tabs = $("lineTabs");
     tabs.innerHTML = "";
@@ -1474,6 +1559,7 @@
     a.href = URL.createObjectURL(new Blob([f._ttf], { type: "font/ttf" }));
     a.download = name.replace(/[^\w -]+/g, "").trim() + ".ttf";
     document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
 
   /** The photo as a JPEG of at most 1600 pixels: {bytes, w, h}, for the PDF and the SVG. */
@@ -1501,6 +1587,7 @@
     a.href = URL.createObjectURL(blob);
     a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
 
   /** The words as an SVG (owner, 1 Dec: "Svg output would be good option too"): the same outlines as the PDF, at the
@@ -1555,7 +1642,8 @@
   $("chooseBtn").addEventListener("click", () => $("file").click());
   // one button: a phone offers its camera, its photos and its files from it (owner, 1 Dec: "I think the iPhone
   // automatically lets you choose a photo")
-  $("file").addEventListener("change", e => takeFile(e.target.files[0]));
+  // (the box emptied once the photo is taken: the same photo chosen again after Start again is taken again too)
+  $("file").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; takeFile(f); });
   const drop = $("drop");
   drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
   drop.addEventListener("dragleave", () => drop.classList.remove("over"));
@@ -1663,9 +1751,10 @@
   });
 
   // for the tests: the page's parts
-  window.FontMatchPage = { state, pickLines, setLine, chosenOf, makeSvg, takeLine, readBoxed, readBoxes, readJobs, select, deleteBox, addBox, levels, jobOfBox, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf, goStep, startAgain };
+  window.FontMatchPage = { state, findAngle, pickLines, setLine, chosenOf, makeSvg, takeLine, readBoxed, readBoxes, readJobs, select, deleteBox, addBox, levels, jobOfBox, findFonts, pick, outlines, makePdf, show, corners, drawBox, fontOf, goStep, startAgain };
 
   showSamples();
   try { state.pass = sessionStorage.getItem("fm_pass"); } catch (_) { }
-  if (LOCAL || state.pass) startFonts(); else show("signin");
+  if (LOCAL || state.pass) startFonts().catch(e => { show("signin"); $("signinMsg").textContent = "Something went wrong: " + (e && e.message); });
+  else show("signin");
 })();
