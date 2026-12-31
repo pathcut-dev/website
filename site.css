@@ -30,6 +30,7 @@ footer{border-top:1px solid var(--line);padding:28px 0 40px;color:var(--muted);f
 footer .wrap{display:flex;flex-wrap:wrap;gap:8px 24px}
 footer span{margin-right:auto}
 .doc{padding-top:32px;padding-bottom:72px}
+.doc ul{max-width:62ch}.doc li{margin:0 0 8px}
 .doc h1{font-size:40px}.doc h2{font-size:21px;margin-top:32px}
 @media (max-width:760px){.hero,.split{grid-template-columns:1fr}.hero{padding-top:28px;padding-bottom:56px}.art{max-width:300px}section{padding:48px 0}}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}
