@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Buy Sign Design and Cut</title>
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<!--
+  Sign Design and Cut - the page Buy opens in the browser (plan parts 561 and 563, docs/designs/FREE-TRIAL-DESIGN.md and
+  REFERRAL-AND-YEARLY-DESIGN.md in the code).
+  The address holds a one-day link for one license (?t=...), never the activation code. The page asks the license server for
+  the prices (monthly, yearly), takes a referral code, and opens Paddle's own checkout: the card is typed there and never reaches this page or our server. Paddle then
+  tells the server (edge function sdc-paddle), and the program goes on by itself.
+  This page holds only the PUBLISHABLE key, which is meant to be public. Never put a secret key here.
+-->
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --text: #1d2330; --muted: #5d6573; --line: #d5d9e0;
+    --accent: #1f5fbf; --accent-text: #ffffff; --ok-bg: #e8f5ea; --ok: #1d6b2c; --bad-bg: #fdecec; --bad: #a32020;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15181d; --card: #1f242b; --text: #e6e9ee; --muted: #a1a9b5; --line: #39404a;
+      --accent: #5b9bff; --accent-text: #0d1117; --ok-bg: #173322; --ok: #8fd8a0; --bad-bg: #3a1c1c; --bad: #ff9c9c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  main { max-width: 640px; margin: 40px auto; padding: 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 28px; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  p { margin: 0 0 14px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  button { font: inherit; border-radius: 8px; padding: 10px 20px; cursor: pointer; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); font-weight: 600; width: 100%; }
+  #says { margin: 18px 0; padding: 14px 16px; border-radius: 8px; border: 1px solid var(--line); }
+  #says.ok { background: var(--ok-bg); color: var(--ok); }
+  #says.bad { background: var(--bad-bg); color: var(--bad); }
+  fieldset { border: 0; margin: 18px 0; padding: 0; }
+  .price { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+  .price input { margin: 5px 0 0; }
+  .price b { display: block; }
+  .row { display: flex; gap: 10px; }
+  #code { flex: 1; min-width: 0; font: inherit; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); }
+  button.plain { width: auto; background: none; color: var(--accent); }
+  #refer { margin: 0 0 18px; }
+  #refer label, #referSays { display: block; margin-bottom: 6px; }
+  #referSays.bad { color: var(--bad); }
+  .hidden { display: none !important; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>Buy Sign Design and Cut</h1>
+    <p class="muted">The payment is taken by Paddle.com, our reseller. Your card details go to Paddle only.</p>
+    <div id="says" role="status">One moment...</div>
+    <div id="choose" class="hidden">
+      <fieldset id="prices"><legend class="muted">How do you want to pay?</legend></fieldset>
+      <div id="refer">
+        <label for="code">Referral code (if you have one)</label>
+        <div class="row"><input id="code" type="text" maxlength="30" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <button type="button" id="use" class="plain">Use it</button></div>
+        <span id="referSays" class="muted" role="status"></span>
+      </div>
+      <button type="button" id="open">Continue to the payment</button>
+      <p class="muted" style="margin:12px 0 0">You see the tax, if there is any, before you pay. You can cancel at any time: the program then works to the end of what you paid for.</p>
+    </div>
+  </div>
+  <p class="muted" style="margin-top:14px">Need help? <a href="mailto:info@signdesignandcut.com">info@signdesignandcut.com</a></p>
+</main>
+
+<script src="https://cdn.paddle.com/paddle/v2/paddle.js"></script>
+<script>
+(function () {
+  // The license server and the project's PUBLISHABLE key (public by design; never a secret key here).
+  var SERVER_URL = "https://dpqjcqdjounlocyptqht.supabase.co/rest/v1/rpc/";
+  var PUBLISHABLE_KEY = "sb_publishable_YYXUO6A3nue2sZSuePGHbg_PeLb9g0R";
+
+  var token = new URLSearchParams(location.search).get("t") || "";
+  var $ = function (id) { return document.getElementById(id); };
+  var says = $("says"), choose = $("choose");
+  var paid = false, page = null, every = "month";
+
+  function say(kind, text) { says.className = kind; says.textContent = text; }
+
+  function ask(name, more) {
+    return fetch(SERVER_URL + name, { method: "POST", headers: { apikey: PUBLISHABLE_KEY, "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ p_token: token }, more)) })
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); });
+  }
+
+  // Paid in the browser: the server hears it from Paddle a moment later
+  function waitForServer(tries) {
+    ask("sdc_buy_status").then(function (a) { return a.bought; }, function () { return false; }).then(function (bought) {
+      if (bought) say("ok", "Thank you. Go back to the program: it goes on by itself.");
+      else if (tries > 0) setTimeout(function () { waitForServer(tries - 1); }, 4000);
+      else say("ok", "Thank you, the payment went through. If the program doesn't go on by itself, click \"I have bought it: check again\" there, or restart it.");
+    });
+  }
+
+  function ready() { say("", (page.mode === "practice" ? "PRACTICE, no real money. " : "") + "Choose, then continue to the payment."); }
+
+  function initialize(a) {
+    if (a.mode === "practice") Paddle.Environment.set("sandbox");
+    Paddle.Initialize({
+      token: a.client,
+      eventCallback: function (e) {
+        if (e.name === "checkout.completed" && !paid) {
+          paid = true;
+          choose.classList.add("hidden");
+          say("", "Paid. One moment...");
+          waitForServer(30);
+        } else if (e.name === "checkout.closed" && !paid) {
+          say("", "Nothing was paid. You can continue to the payment again.");
+          choose.classList.remove("hidden");
+        }
+      }
+    });
+    $("open").addEventListener("click", pay);
+    $("use").addEventListener("click", useCode);
+    $("code").addEventListener("keydown", function (e) { if (e.key === "Enter") useCode(); });
+  }
+
+  // the discount is for the first month only: never on the yearly price
+  function discountFor(kind) { return kind === "month" ? page.discount || "" : ""; }
+
+  function pay() {
+    var price = page.prices.filter(function (p) { return p.every === every; })[0];
+    if (!price) return;
+    var typed = $("code").value.trim();
+    if (typed && page.can_refer) { useCode(); return; }       // typed, but not used yet: it would be lost
+    choose.classList.add("hidden");
+    say("", (page.mode === "practice" ? "PRACTICE, no real money. " : "") + "Pay in the window that opens.");
+    var o = { items: [{ priceId: price.id, quantity: 1 }], customData: { sdc_token: token }, settings: { displayMode: "overlay" } };
+    if (page.email) o.customer = { email: page.email };
+    if (discountFor(every)) o.discountId = discountFor(every);
+    Paddle.Checkout.open(o);
+  }
+
+  function useCode() {
+    var typed = $("code").value.trim(), out = $("referSays");
+    if (!typed) { $("code").focus(); return; }
+    $("use").disabled = $("open").disabled = true;
+    ask("sdc_buy_referral", { p_code: typed }).then(function (a) {
+      if (a.ok && !a.bought) { page = a; show(); return; }
+      out.className = "bad";
+      out.textContent = a.ok ? "This is paid already. Go back to the program." : a.message;
+      if (a.error !== "late") return;
+      page.can_refer = false; $("code").value = "";           // the payment goes on without it
+    }).catch(function () { out.className = "bad"; out.textContent = "The license server could not be reached. Try again in a minute."; })
+      .then(function () { $("use").disabled = $("open").disabled = false; });
+  }
+
+  // what Paddle would charge now: { text, amount }; null when it doesn't say (the payment window does)
+  function cost(price, discount) {
+    var q = { items: [{ priceId: price.id, quantity: 1 }] };
+    if (discount) q.discountId = discount;
+    return Paddle.PricePreview(q).then(function (a) {
+      var l = a.data.details.lineItems[0];
+      return { text: l.formattedTotals.total, amount: Number(l.totals.total) };
+    }).catch(function () { return null; });
+  }
+
+  function show() {
+    var box = $("prices"), words = {};
+    Array.prototype.slice.call(box.querySelectorAll("label")).forEach(function (l) { box.removeChild(l); });
+    if (!page.prices.some(function (p) { return p.every === every; })) every = page.prices[0].every;
+    page.prices.forEach(function (p) {
+      var label = document.createElement("label"), radio = document.createElement("input"), text = document.createElement("span");
+      var name = document.createElement("b"), more = document.createElement("span");
+      label.className = "price"; more.className = "muted";
+      radio.type = "radio"; radio.name = "every"; radio.value = p.every; radio.checked = p.every === every;
+      radio.addEventListener("change", function () { every = p.every; });
+      name.textContent = p.every === "year" ? "Yearly" : "Monthly";
+      more.textContent = p.every === "year" ? "One payment for the year" : "Paid every month";
+      text.appendChild(name); text.appendChild(more); label.appendChild(radio); label.appendChild(text); box.appendChild(label);
+      words[p.every] = { name: name, more: more };
+    });
+    $("refer").classList.toggle("hidden", !page.can_refer && !page.referral);
+    $("code").parentNode.classList.toggle("hidden", !page.can_refer);
+    $("refer").querySelector("label").classList.toggle("hidden", !page.can_refer);
+    $("referSays").className = "muted";
+    $("referSays").textContent = page.referral ? "Referral code: " + page.referral : "";
+    choose.classList.remove("hidden");
+    ready();
+
+    var month = page.prices.filter(function (p) { return p.every === "month"; })[0], year = page.prices.filter(function (p) { return p.every === "year"; })[0];
+    var first = month && discountFor("month"), now = page;
+    Promise.all([month ? cost(month) : null, year ? cost(year) : null, first ? cost(month, first) : null]).then(function (c) {
+      if (now !== page) return;                               // a code was used meanwhile: shown anew
+      if (c[0]) {
+        words.month.name.textContent = "Monthly: " + c[0].text + " a month";
+        if (c[2] && c[2].amount < c[0].amount) words.month.more.textContent = "With your referral code the first month is " + c[2].text;
+      }
+      if (first && !c[2]) page.discount = "";                 // a discount Paddle doesn't take would stop the payment
+      if (c[1]) {
+        words.year.name.textContent = "Yearly: " + c[1].text + " a year";
+        var free = c[0] ? (12 * c[0].amount - c[1].amount) / c[0].amount : 0;
+        if (free >= 0.1) words.year.more.textContent = "One payment for the year, " + (Math.abs(free - Math.round(free)) < 0.05 ? Math.round(free) + (Math.round(free) === 1 ? " month free" : " months free") : "saves " + Math.round(free / 12 * 100) + "%");
+      }
+    });
+  }
+
+  if (!/^[0-9a-f]{20,100}$/.test(token)) { say("bad", "Please open this page from the program: click Buy there."); return; }
+  ask("sdc_buy_open").then(function (a) {
+    if (!a.ok) { say("bad", a.message); return; }
+    if (a.bought) { say("ok", "This is paid already. Go back to the program."); return; }
+    if (typeof Paddle === "undefined") { say("bad", "The payment window could not be loaded. Turn off anything that blocks parts of web pages, or try another browser."); return; }
+    page = a;
+    initialize(a);
+    show();
+  }).catch(function () { say("bad", "The license server could not be reached. Try again in a minute."); });
+})();
+</script>
+</body>
+</html>

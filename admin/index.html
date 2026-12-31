@@ -17,7 +17,7 @@
   runs, turn a license off. Everything goes through the edge function sdc-admin, which has the secret key; this page
   holds only the function's address and the PUBLISHABLE key, which is meant to be public. Never put a secret key here.
   Signing in: the owner's e-mail address and the 6-digit code of an authenticator app (the key is made under "Set up").
-  Published like the activate page: copy this file to the signdesignandcut-source/website repository as admin/index.html.
+  Published like the activate page: copy this file to the pathcut-dev/website repository as admin/index.html.
 -->
 <style>
   :root {
@@ -143,6 +143,7 @@
     <div class="tabs">
       <button id="tabNew" type="button" class="on">New license</button>
       <button id="tabFind" type="button">Find a customer</button>
+      <button id="tabRefer" type="button">Referrals</button>
     </div>
 
     <!-- a new license -->
@@ -182,6 +183,14 @@
       </div>
     </div>
 
+    <!-- referral codes: read only -->
+    <div id="referView" class="card hidden">
+      <h2>Referrals</h2>
+      <p class="muted">What is owed counts 14 days after each payment. New people and Mark as paid are in License Admin on the PC.</p>
+      <div id="referMsg" class="msg"></div>
+      <ul id="referList" class="list"></ul>
+    </div>
+
     <!-- find a customer -->
     <div id="findView" class="card hidden">
       <h2>Find a customer</h2>
@@ -189,6 +198,7 @@
         <input id="q" type="search" placeholder="Name, e-mail, company or code" autocomplete="off" autocapitalize="off">
         <button type="submit" class="main" style="flex:0 0 auto">Find</button>
       </form>
+      <label style="display:block;margin-top:8px"><input type="checkbox" id="onlyTrials" style="width:auto"> Free trials only</label>
       <p class="muted" style="margin-top:8px" id="findNote">Nothing typed: the newest 25.</p>
       <ul id="results" class="list"></ul>
       <div id="findMsg" class="msg"></div>
@@ -220,6 +230,10 @@
           <button id="resend" type="button">Resend code</button>
           <button id="extend" type="button">Extend</button>
           <button id="turn" type="button" class="danger">Turn off</button>
+        </div>
+        <div class="row hidden" id="trialRow" style="margin-top:10px">
+          <button id="fullLicense" type="button">Turn into a full license</button>
+          <button id="moreDays" type="button">14 more days</button>
         </div>
         <div id="extendBox" class="hidden">
           <h3>How long it runs</h3>
@@ -291,6 +305,8 @@
   function tab(name) {
     $("tabNew").classList.toggle("on", name === "new");
     $("tabFind").classList.toggle("on", name === "find");
+    $("tabRefer").classList.toggle("on", name === "refer");
+    show($("referView"), name === "refer");
     show($("newView"), name === "new");
     show($("findView"), name === "find");
     show($("oneView"), name === "one");
@@ -404,7 +420,7 @@
     box.innerHTML =
       '<label class="inline"><input type="radio" name="' + prefix + 'How" value="never" checked> Never ends</label>' +
       '<label class="inline"><input type="radio" name="' + prefix + 'How" value="date"> Ends on <input type="date" id="' + prefix + 'Date" style="flex:1"></label>' +
-      '<label class="inline"><input type="radio" name="' + prefix + 'How" value="days"> Runs for <input type="number" id="' + prefix + 'Days" inputmode="numeric" min="1" max="3650" value="30" style="width:90px"> days from the first activation</label>';
+      '<label class="inline"><input type="radio" name="' + prefix + 'How" value="days"> Runs for <input type="number" id="' + prefix + 'Days" inputmode="numeric" min="1" max="3650" value="30" style="width:90px"> <span id="' + prefix + 'DaysFrom">days from the first activation</span></label>';
     $(prefix + "Date").value = ymd(inAYear);
     $(prefix + "Date").addEventListener("focus", function () { box.querySelector('input[value=date]').checked = true; });
     $(prefix + "Days").addEventListener("focus", function () { box.querySelector('input[value=days]').checked = true; });
@@ -502,11 +518,35 @@
 
   $("tabNew").addEventListener("click", function () { tab("new"); });
   $("tabFind").addEventListener("click", function () { tab("find"); find(); });
+  $("tabRefer").addEventListener("click", function () { tab("refer"); referrals(); });
+
+  function referrals() {
+    say($("referMsg"), "", "");
+    call("referrals").then(function (a) {
+      var ul = $("referList");
+      ul.innerHTML = "";
+      if (!a.ok) { say($("referMsg"), "bad", a.message); return; }
+      if (!a.referrers.length) { say($("referMsg"), "warn", "Nobody has a referral code yet."); return; }
+      a.referrers.forEach(function (r) {
+        var li = document.createElement("li"), name = document.createElement("div"), sub = document.createElement("div"), money = document.createElement("div");
+        name.className = "name";
+        name.textContent = r.code + (r.name ? " · " + r.name : "");
+        if (!r.active) { var b = document.createElement("span"); b.className = "badge"; b.textContent = "Off"; name.appendChild(b); }
+        sub.className = money.className = "muted";
+        sub.textContent = "Sent " + r.customers + " · bought " + r.bought + " · " + r.percent + " %";
+        money.textContent = "You owe " + (r.owed || "nothing") + (r.waiting ? " · in the 14 days " + r.waiting : "") + (r.earned ? " · earned " + r.earned : "") + (r.paid ? " · paid " + r.paid : "");
+        li.style.cursor = "default";
+        li.appendChild(name); li.appendChild(sub); li.appendChild(money);
+        ul.appendChild(li);
+      });
+    });
+  }
+
   $("findForm").addEventListener("submit", function (e) { e.preventDefault(); find(); });
 
   function find() {
     say($("findMsg"), "", "");
-    call("find", { q: $("q").value }).then(function (a) {
+    call("find", { q: $("q").value, trials: $("onlyTrials").checked }).then(function (a) {
       var ul = $("results");
       ul.innerHTML = "";
       if (!a.ok) { say($("findMsg"), "bad", a.message); return; }
@@ -516,6 +556,7 @@
         var name = document.createElement("div");
         name.className = "name";
         name.textContent = (l.customer_name || l.customer_email || "(no name)") + (l.company ? " · " + l.company : "");
+        if (l.kind_text) { var k = document.createElement("span"); k.className = "badge free"; k.textContent = l.kind_text; name.appendChild(k); }
         if (l.revoked) { var b = document.createElement("span"); b.className = "badge"; b.textContent = "Off"; name.appendChild(b); }
         var sub = document.createElement("div");
         sub.className = "muted";
@@ -560,7 +601,10 @@
     $("oFeatures").textContent = l.features_text;
     $("oRuns").textContent = (l.revoked ? "Turned off" + (l.revoked_reason ? " (" + l.revoked_reason + ")" : "") + " · " : "")
       + (l.expires_at ? "until " + l.expiry_text : l.expiry_text === "never" ? "never ends" : l.expiry_text)
+      + (l.kind_text ? " · " + l.kind_text : "")
+      + (l.referred_by ? " · sent by " + l.referred_by : "")
       + (l.offline_allowed ? " · may activate with a file" : "");
+    show($("trialRow"), !!l.trial && !l.revoked);
     $("oEmailed").textContent = l.emailed_at ? when(l.emailed_at) : "not yet";
     $("oMade").textContent = when(l.created_at);
     $("oNotes").textContent = l.notes || "-";
@@ -635,6 +679,20 @@
     });
   });
 
+  $("onlyTrials").addEventListener("change", find);
+  $("fullLicense").addEventListener("click", function () {
+    var seats = prompt("Turn this trial into a full license that never ends? The customer has nothing to type.\n\nNumber of PCs:", "2");
+    if (seats == null) return;
+    var btn = $("fullLicense");
+    busy(btn, true);
+    call("full", { id: current.id, seats: Number(seats) }).then(function (a) { after(btn, a, "A full license now. The program sees it at its next start."); });
+  });
+  $("moreDays").addEventListener("click", function () {
+    var btn = $("moreDays");
+    busy(btn, true);
+    call("more_days", { id: current.id }).then(function (a) { after(btn, a, "14 more days."); });
+  });
+
   function freePc(pc, btn) {
     var reason = prompt("Free the install on " + (pc.machine_name || "this PC") + "? That PC stops at its next check-in, and the code can be "
       + "activated on another PC.\n\nReason (only you see it):", "");
@@ -647,6 +705,9 @@
 
   $("extend").addEventListener("click", function () {
     howSet($("eHow"), "e", current);
+    // a license in use already: its days count from today (sdc-admin runsFromNow)
+    var used = current.seats_used > 0 || !!current.expires_at;
+    $("eDaysFrom").textContent = used ? "days from today" : "days from the first activation";
     show($("extendBox"), true);
   });
   $("extendCancel").addEventListener("click", function () { show($("extendBox"), false); });

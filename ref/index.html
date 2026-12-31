@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign Design and Cut: your referral code</title>
+<meta name="robots" content="noindex">
+<!--
+  Sign Design and Cut - the page a referrer's link opens: signdesignandcut.com/ref/?ANN (plan part 563,
+  docs/designs/REFERRAL-AND-YEARLY-DESIGN.md in the code). It shows the code to type in the program. Nothing is sent or kept.
+-->
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --text: #1d2330; --muted: #5d6573; --line: #d5d9e0;
+    --accent: #1f5fbf; --accent-text: #ffffff; --ok-bg: #e8f5ea; --ok: #1d6b2c; --bad-bg: #fdecec; --bad: #a32020;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15181d; --card: #1f242b; --text: #e6e9ee; --muted: #a1a9b5; --line: #39404a;
+      --accent: #5b9bff; --accent-text: #0d1117; --ok-bg: #173322; --ok: #8fd8a0; --bad-bg: #3a1c1c; --bad: #ff9c9c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif; }
+  main { max-width: 640px; margin: 40px auto; padding: 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 28px; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  p { margin: 0 0 14px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  button { font: inherit; border-radius: 8px; padding: 10px 20px; cursor: pointer; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-text); font-weight: 600; width: 100%; }
+  #code { font-size: 32px; font-weight: 700; letter-spacing: 1px; margin: 6px 0 18px; overflow-wrap: anywhere; }
+  .hidden { display: none !important; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>Sign Design and Cut</h1>
+    <div id="with">
+      <p>Your referral code:</p>
+      <div id="code"></div>
+      <p>Type it when you start the free trial in the program, or on the page where you buy.</p>
+      <button type="button" id="copy">Copy the code</button>
+    </div>
+    <p id="without" class="hidden">This link has no referral code in it. Ask the person who sent it to you.</p>
+    <p style="margin:18px 0 0"><a href="https://signdesignandcut.com/">See the program and download it</a></p>
+  </div>
+</main>
+<script>
+(function () {
+  // ?ANN or ?ref=ANN; only what a code can be is shown, so a made-up link can't put its own words here
+  var q = location.search.slice(1), code = (new URLSearchParams(q).get("ref") || q.split(/[&=]/)[0] || "").toUpperCase();
+  if (!/^[A-Z0-9][A-Z0-9-]{1,19}$/.test(code)) {
+    document.getElementById("with").classList.add("hidden");
+    document.getElementById("without").classList.remove("hidden");
+    return;
+  }
+  document.getElementById("code").textContent = code;
+  var b = document.getElementById("copy");
+  b.addEventListener("click", function () {
+    navigator.clipboard.writeText(code).then(function () { b.textContent = "Copied"; }, function () { b.textContent = "Select the code and copy it"; });
+  });
+})();
+</script>
+</body>
+</html>
